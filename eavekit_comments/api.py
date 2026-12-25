@@ -3,7 +3,7 @@ import time
 from typing import Annotated, Any, Literal
 
 from eavekit import public
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi import Path as InPath
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
@@ -52,6 +52,14 @@ class Key(Strict):
 
 class State(Strict):
     state: Literal["public", "pending", "spam", "deleted", "restore"]
+
+
+class Many(State):
+    ids: list[Annotated[str, StringConstraints(max_length=32, pattern="^[0-9a-z]+$")]] = Field(min_length=1, max_length=100)
+
+
+class Pin(Strict):
+    on: bool
 
 
 class Reply(Strict):
@@ -194,10 +202,12 @@ def build(kit) -> APIRouter:
         return row
 
     @api.get("/admin/comments")
-    def queue(me: Me, db: Db, state: Literal["pending", "public", "spam", "deleted"] = "pending", before: str | None = None):
-        """按状态列评论，带各状态的条数"""
-        query = select(Comment).where(Comment.state == state)
-        if state == "public":  # 楼里的回复跟着楼主一起给
+    def queue(me: Me, db: Db, state: Literal["pending", "public", "spam", "deleted"] = "pending", before: str | None = None, q: str = Query("", max_length=100)):
+        """按状态列评论，带各状态的条数。能搜昵称、正文、文章地址和完整的邮箱"""
+        query, words = select(Comment).where(Comment.state == state), q.replace("\0", "").strip()
+        if words:
+            query = query.where(service.matching(kit.service("vault"), words))
+        elif state == "public":  # 楼里的回复跟着楼主一起给
             query = query.where(~(service.visible() & Comment.root_id.is_not(None)))
         rows, after = service.paged(db, query, before, max(1, min(get("page_size"), 100)))
         totals = dict(db.execute(select(Comment.state, func.count()).group_by(Comment.state)).all())
@@ -207,12 +217,44 @@ def build(kit) -> APIRouter:
     def change(cid: Cid, body: State, me: Me, db: Db):
         """改状态：公开、隐藏、垃圾、删除、恢复"""
         row = pick(db, cid)
-        old, state = row.state, body.state
+        switch(db, me, row, body.state)
+        db.commit()
+        return card(row)
+
+    def switch(db: Session, me, row: Comment, state: str) -> str:
+        """改一条的状态，返回原来的。"""
+        old = row.state
         if state == "restore":
             state = row.was if old == "deleted" and row.was else old
         service.move(row, state)
         notice.settle(db, row)
-        host.audit(db, me, "comment.state", cid, f"{old} {state}")
+        host.audit(db, me, "comment.state", row.id, f"{old} {state}")
+        return old
+
+    @api.post("/admin/comments/state")
+    def change_many(body: Many, me: Me, db: Db):
+        """一次改很多条，返回每条原来的状态，撤销时用。已经没了的跳过"""
+        rows = db.scalars(select(Comment).where(Comment.id.in_(body.ids)).order_by(Comment.id)).all()
+        was = {row.id: switch(db, me, row, body.state) for row in rows}
+        db.commit()
+        return {"was": was}
+
+    @api.post("/admin/comments/{cid}/pin")
+    def pin(cid: Cid, body: Pin, me: Me, db: Db):
+        """置顶或取消置顶"""
+        row = pick(db, cid)
+        service.pin(db, row, body.on)
+        host.audit(db, me, "comment.pin", cid, "on" if body.on else "off")
+        db.commit()
+        return card(row)
+
+    @api.post("/admin/comments/{cid}/edit")
+    def edit(cid: Cid, body: Reply, me: Me, db: Db):
+        """改站长自己写的一条"""
+        row = pick(db, cid)
+        service.edit(row, body.text)
+        notice.changed(db, row)
+        host.audit(db, me, "comment.edit", cid)
         db.commit()
         return card(row)
 

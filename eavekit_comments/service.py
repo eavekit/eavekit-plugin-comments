@@ -1,6 +1,7 @@
 import hmac
 import re
 
+from eavekit import Refuse
 from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
@@ -8,6 +9,7 @@ from .ids import digest, new_key, now_ms
 from .store import Comment
 from .text import clean_link, link_count, render
 
+PINS = 3  # 一篇文章最多置顶几条
 PATH = re.compile(r"/(?:[\w\-.%~\u4e00-\u9fff]+/)*")
 
 
@@ -41,7 +43,7 @@ def mail_of(vault, c: Comment) -> str:
 
 
 def public(c: Comment, replies: list | None = None) -> dict:
-    out = {"id": c.id, "nick": c.nick, "avatar": c.avatar, "link": c.link, "html": c.html, "time": c.created, "owner": c.owner, "parent": c.parent_id}
+    out = {"id": c.id, "nick": c.nick, "avatar": c.avatar, "link": c.link, "html": c.html, "time": c.created, "owner": c.owner, "parent": c.parent_id, "pinned": c.pinned}
     return out if replies is None else {**out, "replies": replies}
 
 
@@ -74,7 +76,10 @@ def is_visible(db: Session, c: Comment) -> bool:
 
 
 def read(db: Session, path: str, before: str | None, size: int) -> dict:
-    roots, after = paged(db, select(Comment).where(Comment.path == path, Comment.state == "public", Comment.root_id.is_(None)), before, size)
+    every = select(Comment).where(Comment.path == path, Comment.state == "public", Comment.root_id.is_(None))
+    roots, after = paged(db, every.where(~Comment.pinned), before, size)
+    if older(before) is None:  # 置顶的只放在第一页最前面
+        roots = [*db.scalars(every.where(Comment.pinned).order_by(Comment.created.desc(), Comment.id.desc())), *roots]
     replies: dict[str, list] = {c.id: [] for c in roots}
     if roots:
         for r in db.scalars(select(Comment).where(Comment.root_id.in_(replies), Comment.state == "public").order_by(Comment.created, Comment.id)):
@@ -124,6 +129,29 @@ def answer(db: Session, to: Comment, text: str, owner_name: str) -> Comment:
     db.add(row)
     db.flush()
     return row
+
+
+def pin(db: Session, c: Comment, on: bool) -> None:
+    if on and (c.root_id or c.state != "public"):
+        raise Refuse("只能置顶已公开的楼主", 409)
+    others = select(func.count()).select_from(Comment).where(Comment.path == c.path, Comment.pinned, Comment.state == "public", Comment.id != c.id)
+    if on and db.scalar(others) >= PINS:
+        raise Refuse(f"一篇文章最多置顶 {PINS} 条，先取消一条", 409)
+    c.pinned = on
+
+
+def edit(c: Comment, text: str) -> None:
+    """只改站长自己写的，访客的话不能替他改。"""
+    if not c.owner:
+        raise Refuse("只能改自己写的", 409)
+    c.text, c.html, c.updated = text, render(text), now_ms()
+
+
+def matching(vault, words: str):
+    """搜昵称和正文；写的是完整邮箱，就找这个人留过的。邮箱在库里是加密的，只能整个比。"""
+    if "@" in words:
+        return or_(Comment.mail_tag == vault.tag("mail", words.lower()), Comment.text.icontains(words, autoescape=True))
+    return or_(Comment.nick.icontains(words, autoescape=True), Comment.text.icontains(words, autoescape=True), Comment.path.icontains(words, autoescape=True))
 
 
 def move(c: Comment, state: str) -> None:

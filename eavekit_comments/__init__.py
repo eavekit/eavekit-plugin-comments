@@ -12,7 +12,7 @@ class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.1.0"
+    version = "0.2.0"
     needs = ("vault", "safety", "people")
     uses = ("mail",)
     metadata = Base.metadata

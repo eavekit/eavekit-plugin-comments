@@ -3,7 +3,7 @@ import time
 
 import pytest
 from conftest import Me
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from eavekit_comments import service
 from eavekit_comments.store import Comment
@@ -232,7 +232,8 @@ def test_badge_counts_waiting(bench):
     bench.say()
     bench.set(bench.say("第二条").json()["id"], "public")
     with bench.make() as db:
-        assert bench.kit.slot("menu.badge", db, Me()) == [("comments", 1)]
+        assert bench.kit.slot("menu.badge", db, Me(["comments:manage"])) == [("comments", 1)]
+        assert bench.kit.slot("menu.badge", db, Me()) == [("comments", 0)]
 
 
 def test_odd_ids_are_refused(bench):
@@ -252,3 +253,70 @@ def test_odd_page_size_still_reads(bench):
     for size in (-5, 0, 10**6):
         bench.host.stored["comments_page_size"] = size
         assert len(bench.read()["items"]) == 1
+
+
+def test_search(bench):
+    a = bench.say("今天 100% 下雨", mail="rain@example.com").json()["id"]
+    b = bench.say("晴天", nick="小晴", path="/posts/weather/").json()["id"]
+    r = bench.admin.post(f"/admin/comments/{a}/reply", json={"text": "带伞"}).json()["id"]
+
+    def find(q, state="pending"):
+        got = bench.admin.get("/admin/comments", params={"q": q, "state": state}).json()
+        return [x["id"] for x in got["items"]]
+
+    assert find("小晴") == find("weather") == [b] and find("没有的") == []
+    assert find("100%", "public") == find("Rain@Example.com", "public") == [a] and find("1_0", "public") == []  # 百分号和下划线就是它自己
+    assert find("带伞", "public") == [r]  # 楼里的回复也搜得到
+    assert find("example.com", "public") == [] and find("\0") == [b]
+
+
+def test_many_at_once(bench):
+    ids = [bench.say(f"第 {i} 条").json()["id"] for i in range(3)]
+    bench.set(ids[2], "spam")
+    got = bench.admin.post("/admin/comments/state", json={"ids": [*ids, "gone"], "state": "public"}).json()
+    assert got == {"was": {ids[0]: "pending", ids[1]: "pending", ids[2]: "spam"}} and bench.read()["count"] == 3
+    assert sum(a == "comment.state" for _, a, _ in bench.host.log) == 4  # 每条都有记录
+    for bad in ({"ids": [], "state": "public"}, {"ids": ids, "state": "x"}, {"ids": ["A-B"], "state": "public"}, {"ids": ["a"] * 101, "state": "public"}):
+        assert bench.admin.post("/admin/comments/state", json=bad).status_code == 422
+
+
+def test_pinned_comes_first_and_once(bench):
+    bench.host.stored["comments_page_size"] = 2
+    ids = [bench.say(f"第 {i} 条").json()["id"] for i in range(5)]
+    pin = lambda cid, on=True: bench.admin.post(f"/admin/comments/{cid}/pin", json={"on": on}).status_code
+    assert pin(ids[0]) == 409  # 没公开的不行
+    bench.admin.post("/admin/comments/state", json={"ids": ids, "state": "public"})
+    assert pin(ids[0]) == 200
+    first = bench.read()
+    second = bench.read(before=first["next"])
+    assert [x["id"] for x in first["items"]] == [ids[0], ids[4], ids[3]] and first["items"][0]["pinned"] and first["count"] == 5
+    assert [x["id"] for x in second["items"]] == [ids[2], ids[1]] and second["next"] is None
+    assert [pin(i) for i in ids[1:4]] == [200, 200, 409]
+    assert pin(ids[0], False) == 200 and pin(ids[3]) == 200
+    reply = bench.admin.post(f"/admin/comments/{ids[0]}/reply", json={"text": "嗯"}).json()["id"]
+    assert pin(reply) == 409
+
+
+def test_edit_only_my_own(bench):
+    a = bench.say("访客说的").json()["id"]
+    r = bench.admin.post(f"/admin/comments/{a}/reply", json={"text": "打错子了"}).json()["id"]
+    assert bench.admin.post(f"/admin/comments/{r}/edit", json={"text": "打错**字**了"}).json()["html"] == "<p>打错<strong>字</strong>了</p>"
+    assert bench.admin.post(f"/admin/comments/{a}/edit", json={"text": "替他改"}).status_code == 409
+    assert "替他改" not in str(bench.read())
+
+
+@pytest.mark.parametrize("can,status", [(None, 401), ("", 403)])
+def test_new_actions_need_the_permission(bench, can, status):
+    head = {} if can is None else {"x-can": can}
+    for path, body in (("state", {"ids": ["a"], "state": "public"}), ("a/pin", {"on": True}), ("a/edit", {"text": "x"})):
+        assert bench.site.post(f"/admin/comments/{path}", json=body, headers=head).status_code == status
+
+
+def test_old_table_goes_on(bench):
+    """0.1.0 的表没有置顶这一列，升上来旧评论都在，也都没置顶。"""
+    bench.set(bench.say("旧的").json()["id"], "public")
+    with bench.make.begin() as db:
+        db.execute(text("ALTER TABLE comments DROP COLUMN pinned"))
+    bench.kit.prepare()
+    (old,) = bench.read()["items"]
+    assert old["html"] == "<p>旧的</p>" and old["pinned"] is False

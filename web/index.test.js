@@ -6,7 +6,7 @@ const make = () => {
   const sent = []
   const api = {
     get: async (_, { state, before }) => ({ items: [{ id: before ? 'b' : 'a', state, replies: [] }], next: before ? null : '1.a', totals: { pending: 2 } }),
-    post: async (path, body) => { sent.push([path, body]); return { id: 'new' } }
+    post: async (path, body) => { sent.push([path, body]); return path.endsWith('comments/state') ? { was: { a: 'pending', b: 'spam', c: 'pending' } } : { id: 'new' } }
   }
   const lifted = []
   return { sent, lifted, c: createComments({ api }, { liftBan: async id => lifted.push(id) }) }
@@ -48,4 +48,21 @@ test('回复以后草稿清掉，空的不发', async () => {
   await (await c.reply('a')).undo()
   assert.deepEqual(sent, [['/admin/comments/a/reply', { text: '谢谢' }], ['/admin/comments/new/state', { state: 'deleted' }], ['/admin/comments/a/state', { state: 'pending' }]])
   assert.deepEqual(c.s.drafts, {})
+})
+test('一次改很多条，撤销时各回各的', async () => {
+  const { c, sent } = make()
+  const { count, undo } = await c.moveMany(['a', 'b', 'c'], 'deleted')
+  await undo()
+  assert.equal(count, 3)
+  assert.deepEqual(sent.slice(1).map(x => x[1]), [{ ids: ['a', 'c'], state: 'pending' }, { ids: ['b'], state: 'spam' }])
+})
+test('搜的字变了，旧结果不算', async () => {
+  const { c } = make()
+  c.s.words = '一'
+  const late = c.load()
+  c.s.words = '二'
+  await late
+  assert.equal(c.items(), null)
+  await c.load()
+  assert.equal(c.items().length, 1)
 })

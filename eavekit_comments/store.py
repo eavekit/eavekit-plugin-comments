@@ -1,4 +1,4 @@
-from sqlalchemy import JSON, BigInteger, ForeignKey, Index, String, Text
+from sqlalchemy import JSON, BigInteger, ForeignKey, Index, String, Text, false
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -33,5 +33,6 @@ class Comment(Base):
     ip_tag: Mapped[str] = mapped_column(String(32), default="")
     key_hash: Mapped[str] = mapped_column(String(64), default="")  # 访客删自己评论的凭据
     told: Mapped[bool] = mapped_column(default=False)  # 通知过被回复的人
+    pinned: Mapped[bool] = mapped_column(default=False, server_default=false())  # 置顶，只有楼主那一层能置
     created: Mapped[int] = mapped_column(default=now_ms)
     updated: Mapped[int] = mapped_column(default=now_ms)

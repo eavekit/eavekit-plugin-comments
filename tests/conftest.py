@@ -19,6 +19,9 @@ PG = os.environ.get("EAVEKIT_TEST_DB")
 class Me:
     id = 1
 
+    def __init__(self, perms=()):
+        self.perms = set(perms)
+
 
 SITE = "https://www.example.com"
 EASY = {"comments_sites": SITE, "comments_page": "https://admin.example.com/#comments", "comments_api": "https://admin.example.com",
@@ -58,12 +61,12 @@ class Site(Host):
                 raise HTTPException(401)
             if set(perms) - set(x_can.split()):
                 raise HTTPException(403)
-            return Me()
+            return Me(x_can.split())
 
         return Depends(who)
 
     def can(self, user, perm):
-        return True
+        return perm in user.perms
 
     def setting(self, key, default=None):
         return self.stored.get(key, default)

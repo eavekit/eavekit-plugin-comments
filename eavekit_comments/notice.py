@@ -54,6 +54,13 @@ class Notice:
             mail.later(db, key, mail_of(self.vault, to), f"{c.nick} 回复了你的评论", text, minutes=WAIT, stop=stop)
             c.told = True
 
+    def changed(self, db: Session, c: Comment) -> None:
+        """正文改了：信还没寄出去的，换成新的再寄。"""
+        mail = self.kit.service("mail")
+        if mail and c.told and mail.cancel(db, f"reply {c.id}"):
+            c.told = False
+            self.settle(db, c)
+
     def unsubscribe(self, db: Session, cid: str, sign: str) -> bool:
         """删掉这个人留在所有评论里的邮箱。链接不对返回假。"""
         if not hmac.compare_digest(self.sign(cid).encode(), sign.encode()):

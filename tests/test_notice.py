@@ -55,6 +55,15 @@ def test_visitor_hears_about_a_reply(bench, post):
     assert len(post.box) == 1
 
 
+def test_letter_follows_the_edit(bench, post):
+    a = bench.say("我先说", mail="a@example.com").json()["id"]
+    r = bench.admin.post(f"/admin/comments/{a}/reply", json={"text": "打错子了"}).json()["id"]
+    edit = lambda text: bench.admin.post(f"/admin/comments/{r}/edit", json={"text": text}).status_code
+    assert edit("打错字了") == 200 and "打错字了" in post.box[f"reply {r}"]["text"]
+    post.box.clear()  # 已经寄出去的，改了不再寄
+    assert edit("又改一次") == 200 and not post.box
+
+
 def test_nobody_writes_to_themselves(bench, post):
     replied(bench, mail="a@example.com")
     assert not post.box

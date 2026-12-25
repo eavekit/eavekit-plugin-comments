@@ -137,7 +137,7 @@ class Report:
         out = [f"共 {self.total} 条：新的 {self.new} 条，以前导过的 {self.known} 条",
                f"公开 {self.states['public']} 条，垃圾 {self.states['spam']} 条，其中站长写的 {self.owners} 条"]
         if self.pinned:
-            out.append(f"有 {self.pinned} 条置顶过，这边没有置顶，按时间排")
+            out.append(f"有 {self.pinned} 条置顶的，照样置顶")
         out += ["", "对应的文章："] + [f"  {n:>4}  {path}" for path, n in self.paths.most_common()]
         return out + (["", f"要留意的 {len(self.problems)} 处："] + [f"  {p}" for p in self.problems] if self.problems else [])
 
@@ -199,14 +199,14 @@ def bring(db: Session, vault, rows: list[dict], *, moved: dict[str, str] | None 
             nick=nick, mail=vault.seal("comments.mail", mail), mail_tag=vault.tag("mail", mail) if mail else "",
             avatar="owner" if owner else vault.tag("face", f"{nick}|{mail}")[:16], link="" if owner else clean_link(str(r.get("link") or "")),
             text=text, html=render(text), state=state, owner=owner, reasons=["Twikoo 标的垃圾"] if state == "spam" else [],
-            created=at, updated=_time(r.get("updated")) or at, told=True)
+            created=at, updated=_time(r.get("updated")) or at, told=True, pinned=bool(r.get("top")) and not root and state == "public")
         db.add(row)
         db.flush()
         done[old] = row
         report.states[state] += 1
         report.paths[path] += 1
         report.owners += owner
-        report.pinned += bool(r.get("top"))
+        report.pinned += row.pinned
 
     # 先导楼主，再导回复；回复按时间排，回复的回复自然在后面
     for r in waiting:
