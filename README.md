@@ -33,6 +33,8 @@ kit = Kit(Site(), [Comments()])
 
 页面用现成的：`import comments from 'eavekit-comments-web/page.js'`，把 `comments(host)` 放进 `createKit` 的 `plugins`。装了插件管理的站点，在后台装上就有。
 
+“待审评论”也能放在侧边栏、首页、顶栏和弹窗。最后放哪，站点里可以调。
+
 要协议 0.1，SQLite 或 PostgreSQL 都行，不用参数。
 
 只想暂停，把 `comments` 改成 `off`，不用重启。改成 `trust` 是放宽，建议站点在改之前重新验证身份。
@@ -125,6 +127,10 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 不再要了，先备份，再删 `comments` 表。操作记录里没有正文和邮箱。
 
 ## 升级记录
+
+### 0.3.2
+
+“待审评论”能放在侧边栏、首页、顶栏和弹窗，默认在侧边栏。都审完了就不显示。旧框架不认识这几块，照旧只有整页。没有升级步骤，能直接退回 0.3.1。
 
 ### 0.3.1
 

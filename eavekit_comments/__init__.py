@@ -14,7 +14,7 @@ class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.3.1"
+    version = "0.3.2"
     project = "eavekit/eavekit-plugin-comments"
     depends = ("eavekit/eavekit-plugin-safety >=0.1,<0.2",)
     suggests = ("eavekit/eavekit-plugin-mail >=0.2,<0.3", "eavekit/eavekit-plugin-visitor >=0.1.1,<0.2")

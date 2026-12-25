@@ -60,4 +60,18 @@ export const createPage = host => {
   })
 }
 
-export default host => definePlugin(commentsPlugin({ menus: [{ path: '/comments', title: '评论', component: createPage(host) }] }))
+/** 有几条等着审，放在侧边栏、首页这些地方。放在顶栏是一个按钮，都审完了就不出现 */
+export const createPending = host => page('comments', '待审评论', {
+  small: true, state: { n: 0 }, fresh: true, every: 60e3, again: () => host.changed?.('/admin/comments'),
+  load: async ({ s }) => { s.n = (await host.api.get('/admin/comments', { state: 'pending' })).totals.pending },
+  view: k => {
+    const { n } = k.s, go = () => { k.shut(); host.go('/comments') }
+    if (k.strip) return n > 0 && (host.go ? k.button(`待审 ${n}`, go) : `待审 ${n}`)
+    return n ? [h('p', `${n} 条等着审`), host.go && h('div', { class: 'acts' }, k.button('去审', go))] : k.none('都审完了')
+  }
+})
+
+export default host => definePlugin({
+  ...commentsPlugin({ menus: [{ path: '/comments', title: '评论', component: createPage(host) }] }),
+  blocks: [{ id: 'pending', title: '待审评论', component: createPending(host), fits: ['side', 'home', 'top', 'dialog'], at: ['side'], perm: 'comments:manage', order: 40 }]
+})
