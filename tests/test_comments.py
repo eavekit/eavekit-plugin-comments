@@ -3,6 +3,7 @@ import time
 
 import pytest
 from conftest import Me
+from eavekit import Refuse
 from sqlalchemy import select, text
 
 from eavekit_comments import service
@@ -253,6 +254,18 @@ def test_odd_page_size_still_reads(bench):
     for size in (-5, 0, 10**6):
         bench.host.stored["comments_page_size"] = size
         assert len(bench.read()["items"]) == 1
+
+
+@pytest.mark.parametrize("key", ["min_stay", "per_visitor", "per_site", "window", "trash_days", "tag_days"])
+def test_numbers_out_of_range_still_work(bench, key):
+    """设置页存不下；早就存着的当没填，发评论和清理照常。"""
+    for number in (-1, 10**9):
+        with pytest.raises(Refuse):
+            bench.kit.clean_setting(f"comments_{key}", number)
+        bench.host.stored[f"comments_{key}"] = number
+        assert bench.say(f"第 {number} 条").status_code < 300
+        with bench.host.session() as db:
+            bench.kit.plugins[-1].sweep(db)
 
 
 def test_search(bench):

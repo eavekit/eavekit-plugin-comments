@@ -65,12 +65,12 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 | `comments_owner` | 站长回复时的名字 | 站长 | 访客不能用这个昵称 |
 | `comments_reserved` | 另外不许用的昵称 | 空 | 逗号隔开 |
 | `comments_page_size` | 一页几条 | 20 | 1 到 100 |
-| `comments_min_stay` | 最少停留几秒 | 3 | 打开页面不到这么久就发的，当成垃圾 |
-| `comments_per_visitor` | 一个访客最多发几条 | 5 | 在 `comments_window` 这段时间里 |
-| `comments_per_site` | 全站最多收几条 | 30 | 在 `comments_window` 这段时间里 |
-| `comments_window` | 一段时间是几秒 | 600 | |
-| `comments_trash_days` | 删掉的留几天 | 7 | |
-| `comments_tag_days` | IP 指纹留几天 | 30 | |
+| `comments_min_stay` | 最少停留几秒 | 3 | 打开页面不到这么久就发的，当成垃圾，0 到 600 |
+| `comments_per_visitor` | 一个访客最多发几条 | 5 | 在 `comments_window` 这段时间里，0 到 1000 |
+| `comments_per_site` | 全站最多收几条 | 30 | 在 `comments_window` 这段时间里，0 到 10000 |
+| `comments_window` | 一段时间是几秒 | 600 | 1 到 2592000，也就是 30 天 |
+| `comments_trash_days` | 删掉的留几天 | 7 | 0 到 3650 |
+| `comments_tag_days` | IP 指纹留几天 | 30 | 0 到 3650 |
 
 ## 权限
 
@@ -109,6 +109,10 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 不再要了，先备份，再删 `comments` 表。操作记录里没有正文和邮箱。
 
 ## 升级记录
+
+### 0.2.2
+
+数字设置都有了范围，填得太大不会再让清理一直失败。设置不合范围的当没填。没有升级步骤，能直接退回 0.2.1。
 
 ### 0.2.1
 

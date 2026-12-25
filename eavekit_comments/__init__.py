@@ -12,7 +12,7 @@ class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.2.1"
+    version = "0.2.2"
     needs = ("vault", "safety", "people")
     uses = ("mail",)
     metadata = Base.metadata
@@ -24,13 +24,13 @@ class Comments(Plugin):
         Setting("comments_api", "接口的公开地址", "", "退订链接用，比如 https://admin.example.com，后面不带斜杠", careful=True),
         Setting("comments_owner", "站长回复时的名字", "站长", "访客不能用这个昵称"),
         Setting("comments_reserved", "另外不许用的昵称", "", "逗号隔开"),
-        Setting("comments_page_size", "一页几条", 20, "1 到 100"),
-        Setting("comments_min_stay", "最少停留几秒", 3, "打开页面不到这么久就发的，当成垃圾"),
-        Setting("comments_per_visitor", "一个访客最多发几条", 5, "在下面说的一段时间里"),
-        Setting("comments_per_site", "全站最多收几条", 30, "在下面说的一段时间里"),
-        Setting("comments_window", "一段时间是几秒", 600),
-        Setting("comments_trash_days", "删掉的留几天", 7),
-        Setting("comments_tag_days", "IP 指纹留几天", 30),
+        Setting("comments_page_size", "一页几条", 20, "1 到 100", least=1, most=100),
+        Setting("comments_min_stay", "最少停留几秒", 3, "打开页面不到这么久就发的，当成垃圾，0 到 600", least=0, most=600),
+        Setting("comments_per_visitor", "一个访客最多发几条", 5, "在下面说的一段时间里，0 到 1000", least=0, most=1000),
+        Setting("comments_per_site", "全站最多收几条", 30, "在下面说的一段时间里，0 到 10000", least=0, most=10_000),
+        Setting("comments_window", "一段时间是几秒", 600, "1 到 2592000，也就是 30 天", least=1, most=2_592_000),
+        Setting("comments_trash_days", "删掉的留几天", 7, "0 到 3650", least=0, most=3650),
+        Setting("comments_tag_days", "IP 指纹留几天", 30, "0 到 3650", least=0, most=3650),
     )
     tasks = (Task("清理评论", "sweep", 1440),)
     slots = {"menu.badge": "waiting"}
