@@ -1,5 +1,7 @@
 // 评论审核的逻辑：取、翻页、改状态、回复、封禁。页面由站点写
-export const commentsPlugin = ({ menus = [] } = {}) => ({ name: 'comments', protocol: '0.1', requires: [], menus })
+import { definePlugin } from 'eavekit-web'
+
+export const commentsPlugin = ({ blocks = [] } = {}) => definePlugin({ name: 'comments', protocol: '0.1', blocks })
 
 // host.api 见协议第 10 节。用 Vue 的站点把 reactive 传进来，s 变了页面就跟着变
 // liftBan(封禁编号) 由站点给，撤销封禁时用

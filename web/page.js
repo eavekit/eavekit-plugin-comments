@@ -1,14 +1,14 @@
 // 现成的审核页，在后台安装时由插件管理加载。站点也可以不用它，照 index.js 自己写
 import { h, reactive } from 'vue'
-import { definePlugin } from 'eavekit-web'
 import { commentsPlugin, createComments } from './index.js'
-import { ago, page } from './parts.js'
+import { ago, inZone, page } from './parts.js'
 
 const TABS = [['pending', '待审'], ['public', '公开'], ['spam', '垃圾'], ['deleted', '已删']]
 const DONE = { public: '公开了', spam: '放进垃圾了', pending: '隐藏了', deleted: '删掉了，几天内还能恢复', restore: '恢复了' }
 const NONE = { pending: '都审完了', public: '还没有公开的评论', spam: '没有垃圾', deleted: '没有删掉的' }
 
 export const createPage = host => {
+  inZone(host)
   const store = createComments(host, { reactive }), { s: c } = store, chosen = reactive(new Set())
   let timer
   const move = (k, x, to) => async () => { const got = await store.move(x.id, to); if (got) k.say(`${x.nick}的评论${DONE[to]}`, async () => { await got.undo(); await store.load() }) }
@@ -71,7 +71,9 @@ export const createPending = host => page('comments', '待审评论', {
   }
 })
 
-export default host => definePlugin({
-  ...commentsPlugin({ menus: [{ path: '/comments', title: '评论', component: createPage(host) }] }),
-  blocks: [{ id: 'pending', title: '待审评论', component: createPending(host), fits: ['side', 'home', 'top', 'dialog'], at: ['side'], perm: 'comments:manage', order: 40 }]
+export default host => commentsPlugin({
+  blocks: [
+    { id: 'all', path: '/comments', title: '评论', component: createPage(host), fits: ['page'] },
+    { id: 'pending', title: '待审评论', component: createPending(host), fits: ['side', 'home', 'top', 'dialog'], at: ['side'], perm: 'comments:manage', order: 40 }
+  ]
 })

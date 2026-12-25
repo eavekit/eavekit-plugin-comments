@@ -14,7 +14,7 @@ class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.3.3"
+    version = "0.3.4"
     project = "eavekit/eavekit-plugin-comments"
     tags = ("网站", "访客")
     depends = ("eavekit/eavekit-plugin-safety >=0.1,<0.2",)
@@ -22,6 +22,7 @@ class Comments(Plugin):
     needs = ("vault", "safety", "people")
     uses = ("mail", "visitor")
     metadata = Base.metadata
+    sealed = (("comments", "mail", "comments.mail"),)
     permissions = (Permission("comments:manage", "审核和回复评论", "评论"),)
     settings = (
         Setting("comments", "评论开关", "review", "off 关闭，review 全部先审后发，trust 通过过的人直接发。写成别的都当关掉"),

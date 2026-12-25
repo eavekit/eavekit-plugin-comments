@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
+import { register } from 'node:module'
 import { test } from 'node:test'
-import { commentsPlugin, createComments } from './index.js'
+
+// 检查时不装 eavekit-web，给最小的替身。认不认得由框架那边拿真的再查一遍
+const stub = 'data:text/javascript,' + encodeURIComponent('export const definePlugin = x => x')
+register('data:text/javascript,' + encodeURIComponent(`export const resolve = (name, at, next) => name === 'eavekit-web' ? { url: ${JSON.stringify(stub)}, shortCircuit: true } : next(name, at)`))
+const { commentsPlugin, createComments } = await import('./index.js')
 
 const make = () => {
   const sent = []
@@ -13,7 +18,7 @@ const make = () => {
 }
 
 test('报名字、版本和菜单', () => {
-  assert.deepEqual(commentsPlugin(), { name: 'comments', protocol: '0.1', requires: [], menus: [] })
+  assert.deepEqual(commentsPlugin(), { name: 'comments', protocol: '0.1', blocks: [] })
 })
 test('翻页接在后面，换了标签旧结果不算', async () => {
   const { c } = make()
