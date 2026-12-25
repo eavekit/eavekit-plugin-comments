@@ -28,7 +28,10 @@ kit = Kit(Site(), [Comments()])
 
 1. 填 `comments_sites`，不然谁也发不了评论。
 2. 网站和接口不在同一个域名时，站点要自己放行跨域请求。
-3. 要发回复通知，装上邮件插件，再填 `comments_api`。
+3. 要登录才能写，装上访客登录并开着，再打开 `comments_login`。
+4. 要发回复通知，装上邮件插件，再填 `comments_api`。
+
+页面用现成的：`import comments from 'eavekit-comments-web/page.js'`，把 `comments(host)` 放进 `createKit` 的 `plugins`。装了插件管理的站点，在后台装上就有。
 
 要协议 0.1，SQLite 或 PostgreSQL 都行，不用参数。
 
@@ -45,6 +48,15 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 
 ## 依赖
 
+- 要一起装：[安全防护](https://github.com/eavekit/eavekit-plugin-safety) 0.1.x。站点自己给 `vault`、`safety` 的，在 `site.toml` 里写明替代，不然启动时报错，报错里有写法：
+
+```toml
+[replace]
+"eavekit/eavekit-plugin-safety" = "site"
+```
+
+- 一起装更好：[邮件](https://github.com/eavekit/eavekit-plugin-mail)。
+- 一起装更好：[访客登录](https://github.com/eavekit/eavekit-plugin-visitor)。
 - 必须有的：站点提供 `people`，新评论通知有 `comments:manage` 的人。站点的 `client_ip` 要能防伪造。还要两个能力，由站点或别的插件提供：
 
 | 能力 | 要有的函数 |
@@ -52,19 +64,20 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 | `vault` | `seal(用途, 文字)` 封起来，`open(用途, 密文)` 打开，打不开抛 `ValueError`，`tag(用途, 值)` 算不能反查的指纹，最长 32 个字符 |
 | `safety` | `limiter(几次, 几秒)` 返回带 `hit(谁)` 的计数器，超了返回假；`banned(db, 谁)`；`strike(db, 谁, 原因)` 记一次可疑；`ban(db, 谁, 原因, 操作的人)` 返回 `{"id": …}`。“谁”是访客 IP 的指纹 |
 
-- 有就用的：能力 `mail`，没有就不发回复通知，邮件插件就提供它。能力 `visitor`，没装或没开就不用登录，访客登录插件提供它。它开着时，站点要给 `/v1/comments` 放行带 Cookie 的跨域请求，来源只写网站这一个。
+- 有就用的：能力 `mail`，没有就不发回复通知，邮件插件就提供它。能力 `visitor`，没装或没开就不用登录，打开了 `comments_login` 则谁也不能写。访客登录插件提供它，要 0.1.1。它开着时，站点要给 `/v1/comments` 放行带 Cookie 的跨域请求，来源只写网站这一个。
 - 听事件 `visitor.purged`：有人注销，按他选的留下话、去掉名字，或者都删掉。有别人回复的留个空位，不连累别人。
-- 给别人用的：往 `menu.badge` 放了待审的条数。
+- 给别人用的：往 `menu.badge` 放了待审的条数，往 `monitor.checks` 放了“必须登录，但登录用不了”的提醒。
 
 ## 设置
 
 | 键 | 名字 | 默认 | 说明 |
 |---|---|---|---|
 | `comments` | 评论开关 | `review` | `off` 关闭，`review` 全部先审后发，`trust` 通过过的人直接发。写成别的都当关掉。你点过“以后免审”的访客，两种都直接发 |
+| `comments_login` | 必须登录才能写 | 关 | 开访客登录时一起打开。开着而访客登录用不了时，谁也不能留言 |
 | `comments_sites` | 网站地址 | 空 | 只收从这些网站发来的评论，逗号隔开，第一个用来拼文章链接 |
 | `comments_page` | 审核页的地址 | 空 | 放在新评论的通知里 |
 | `comments_api` | 接口的公开地址 | 空 | 退订链接用，后面不带斜杠 |
-| `comments_owner` | 站长回复时的名字 | 站长 | 访客不能用这个昵称 |
+| `comments_owner` | 站长回复时的名字 | 站长 | 访客不能用这个昵称，换大小写、加空格也不行 |
 | `comments_reserved` | 另外不许用的昵称 | 空 | 逗号隔开 |
 | `comments_page_size` | 一页几条 | 20 | 1 到 100 |
 | `comments_min_stay` | 最少停留几秒 | 3 | 打开页面不到这么久就发的，当成垃圾，0 到 600 |
@@ -84,7 +97,7 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 
 | 接口 | 谁能调 | 做什么 |
 |---|---|---|
-| `GET /v1/comments` | 公开，只给已公开的 | 一篇文章的评论，一页一页给，带发评论要用的 `token`。开了访客登录时多给 `login`、自己还没审的 `waiting`，每条多给 `mine`、`old`、`edited`、`face` |
+| `GET /v1/comments` | 公开，只给已公开的 | 一篇文章的评论，一页一页给，带发评论要用的 `token`。开了访客登录时多给 `login`、自己还没审的 `waiting`，每条多给 `mine`、`old`、`edited`、`face`。要登录却登录不了时给 `away`，`open` 是假，照样能看 |
 | `POST /v1/counts` | 公开，只从网站来 | 一批文章各有几条评论 |
 | `POST /v1/comments` | 公开，只从网站来；开了访客登录要先登录 | 发表评论，返回撤回要用的 `key` |
 | `POST /v1/comments/{cid}/edit` | 登录的访客，只能改自己的 | 改了重新待审，通过前先撤下，下面的回复也跟着不显示 |
@@ -112,6 +125,10 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 不再要了，先备份，再删 `comments` 表。操作记录里没有正文和邮箱。
 
 ## 升级记录
+
+### 0.3.1
+
+后台有现成的审核页。多一个设置 `comments_login`：打开后，访客登录没启动时不收留言，不会退回成不登录就能写。和访客登录一起用的，升级后把它打开，访客登录要 0.1.1。注销时正在发的、评论没启动时漏下的，都会处理掉。要框架 0.1.10。自己给 `vault`、`safety` 的站点，升级时在 `site.toml` 加上“依赖”里写的替代。没有升级步骤，退回 0.3.0 前先把评论关掉。
 
 ### 0.3.0
 

@@ -1,5 +1,6 @@
 import threading
 import time
+import unicodedata
 from typing import Annotated, Any, Literal
 
 from eavekit import Refuse, public
@@ -58,6 +59,11 @@ class Many(State):
     ids: list[Annotated[str, StringConstraints(max_length=32, pattern="^[0-9a-z]+$")]] = Field(min_length=1, max_length=100)
 
 
+def flat(name: str) -> str:
+    """比名字用：全角变半角，不分大小写，不管空格。"""
+    return "".join(unicodedata.normalize("NFKC", name).casefold().split())
+
+
 class Pin(Strict):
     on: bool
 
@@ -96,6 +102,12 @@ def build(kit) -> APIRouter:
         it = kit.service("visitor")
         return it if it and it.on else None
 
+    def held(it, db: Session, who) -> None:
+        """写之前占住他的账号，正在注销的就不写了。"""
+        if not it.hold(db, who.id):
+            db.rollback()
+            raise HTTPException(401, "先登录")
+
     Db = Annotated[Session, host.db()]
     Me = Annotated[Any, host.user("comments:manage")]
     Tag = Annotated[str, Depends(visitor)]
@@ -118,6 +130,8 @@ def build(kit) -> APIRouter:
             response.headers["Cache-Control"] = "private, no-store"  # 每个人看到的不一样，不能存在中间
             eyes = service.Eyes(it, db, seen(it, db, request))
             more = {"login": True, "waiting": [] if service.older(before) is not None else eyes.waiting(path)}
+        elif get("login"):
+            more = {"open": False, "login": True, "waiting": [], "away": True}  # 要登录，但现在登录不了。照样能看，只是不能写
         return {**service.read(db, path, before, max(1, min(get("page_size"), 100)), eyes), **more, "token": service.form_token(kit.service("vault"), path, int(time.time()))}
 
     @api.post("/v1/counts", dependencies=[public("文章列表上显示评论数"), Depends(from_site)])
@@ -153,11 +167,13 @@ def build(kit) -> APIRouter:
         if safety.banned(db, tag):
             raise HTTPException(403, "暂时不能评论")
         it = visitors()
+        if not it and get("login"):  # 宁可先不收，也不退回成谁都能写
+            raise HTTPException(503, "现在登录不了，先不能留言，过一阵再来")
         who = it.must(db, request) if it else None
         nick = who.name if who else body.nick
         if not nick:
             raise HTTPException(422, "写个昵称吧")
-        if nick.casefold() in {n.strip().casefold() for n in [get("owner"), *get("reserved").split(",")]}:
+        if flat(nick) in {flat(n) for n in [get("owner"), *get("reserved").split(",")]}:
             raise HTTPException(422, "这个昵称是站长的，换一个吧")
         slow(db, tag)
         parent = None
@@ -171,6 +187,7 @@ def build(kit) -> APIRouter:
         why = service.judge(db, text=body.text, nick=nick, trap=body.website, age=age, min_stay=get("min_stay"), ip_tag=tag)
         said = dict(path=path, parent=parent, text=body.text, ip_tag=tag, reasons=why, trust=host.setting("comments") == "trust")
         if who:
+            held(it, db, who)
             row, key = service.create_as(db, vault, who, **said), ""
         else:
             row, key = service.create(db, vault, nick=nick, mail=body.mail, link=body.link, **said)
@@ -205,6 +222,7 @@ def build(kit) -> APIRouter:
         slow(db, tag)
         spam, stay = row.state == "spam", get("min_stay")
         why = service.judge(db, text=body.text, nick=row.nick, trap="", age=stay, min_stay=stay, ip_tag=tag, but=row.id)
+        held(it, db, who)
         service.redo(row, body.text, why or (row.reasons if spam else []))  # 判成垃圾的，改一改也不会自己出来
         notice.settle(db, row)
         host.audit(db, None, "comment.edited", row.id, row.state)

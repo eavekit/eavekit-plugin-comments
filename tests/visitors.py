@@ -6,7 +6,7 @@ from eavekit import Plugin, Refuse
 
 class People:
     def __init__(self):
-        self.on, self.all, self.muted = True, {}, []
+        self.on, self.all, self.muted, self.left = True, {}, [], {}
 
     def add(self, pid, name, mail="", trusted=False):
         self.all[pid] = SimpleNamespace(id=pid, name=name, link="https://example.com/me", way="mail", trusted=trusted, mail=mail, blocked=False)
@@ -21,6 +21,12 @@ class People:
         if not (got := self.who(db, request)):
             raise Refuse("先登录", 401)
         return got
+
+    def hold(self, db, pid):
+        return pid not in self.left
+
+    def gone(self, db, ids):
+        return {pid: self.left[pid] for pid in ids if pid in self.left}
 
     def mail_of(self, db, pid):
         return self.all[pid].mail if self.on and pid in self.all and pid not in self.muted else ""

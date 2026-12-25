@@ -38,6 +38,8 @@ export const createComments = (host, { reactive = x => x, liftBan = async () => 
     pin: (id, on) => alone(id, async () => { await api.post(`/admin/comments/${id}/pin`, { on }); await load(); return true }),
     /** 只能改站长自己写的 */
     edit: (id, text) => alone(id, async () => { await api.post(`/admin/comments/${id}/edit`, { text }); await load(); return true }),
+    /** 改写这条的账号：{ trusted } 以后免审，{ blocked } 停用。要装访客登录 */
+    person: (id, state) => api.post(`/admin/visitors/${id}/state`, state),
     ban: id => alone(id, async c => {
       const ban = await api.post(`/admin/comments/${id}/ban`)
       await set(id, 'deleted')

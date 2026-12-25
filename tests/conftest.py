@@ -14,6 +14,8 @@ from sqlalchemy.pool import QueuePool
 from eavekit_comments import Comments
 
 PG = os.environ.get("EAVEKIT_TEST_DB")
+# 能力由假的站点自己给，和真站点在 site.toml 里写 [replace] 一样
+OURS = {"eavekit/eavekit-plugin-safety": "site"}
 
 
 class Me:
@@ -89,7 +91,7 @@ class Bench:
 
     def __init__(self, site, more=()):
         self.host, self.safe = site, Safe()
-        self.kit = Kit(site, [self.safe, *more, Comments()])
+        self.kit = Kit(site, [self.safe, *more, Comments()], replace=OURS)
         self.kit.prepare()
         self.kit.start()
         app = FastAPI()

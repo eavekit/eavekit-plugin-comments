@@ -20,6 +20,10 @@ def bench(site):
     it.kit.stop()
 
 
+def plug(bench):
+    return next(p for p in bench.kit.plugins if p.name == "comments")
+
+
 def say(bench, who, words="你好", **more):
     token = bench.read()["token"]
     return bench.site.post("/v1/comments", headers={"x-who": who}, json={"path": P, "text": words, "token": token, **more})
@@ -182,3 +186,42 @@ def test_old_table_gets_the_new_columns(site):
     it.kit.prepare()
     it.set(cid, "public")
     assert it.read()["count"] == 1 and "ix_comments_visitor" in {i["name"] for i in inspect(site.eng).get_indexes("comments")}
+
+
+def test_must_login_never_falls_back(bench, site):
+    site.stored["comments_login"] = True
+    mine = say(bench, "a").json()["id"]
+    assert not plug(bench).troubles(None)
+    bench.people.on = False
+    assert bench.say().status_code == 503 and say(bench, "a").status_code == 503
+    assert bench.site.post(f"/v1/comments/{mine}/edit", headers={"x-who": "a"}, json={"text": "改"}).status_code == 403
+    assert read(bench)["login"] and read(bench)["away"] and not read(bench)["open"] and plug(bench).troubles(None)
+    site.stored["comments"] = "off"
+    assert not plug(bench).troubles(None)
+
+
+def test_must_login_without_the_plugin(site):
+    it = Bench(site)
+    site.stored["comments_login"] = True
+    assert it.say().status_code == 503
+    it.kit.stop()
+
+
+def test_no_words_slip_through_while_leaving(bench):
+    mine = say(bench, "a", "原来的").json()["id"]
+    bench.people.left["a"] = "delete"  # 还认得出是他，但占不住了：正在注销
+    assert say(bench, "a").status_code == 401
+    assert bench.site.post(f"/v1/comments/{mine}/edit", headers={"x-who": "a"}, json={"text": "改"}).status_code == 401
+    with bench.make() as db:
+        assert db.scalars(select(Comment.text)).all() == ["原来的"]
+
+
+@pytest.mark.parametrize("how", ["keep", "delete"])
+def test_missed_goodbyes_are_caught_up(bench, how):
+    say(bench, "a", "甲的")
+    say(bench, "b", "乙的")
+    bench.people.left["a"] = how
+    with bench.make() as db:
+        plug(bench).catch_up(db)
+        rows = {c.text: c.nick for c in db.scalars(select(Comment))}
+    assert rows == ({"甲的": "已注销", "乙的": "小丙"} if how == "keep" else {"乙的": "小丙"})
