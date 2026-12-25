@@ -12,16 +12,16 @@ class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.2.0"
+    version = "0.2.1"
     needs = ("vault", "safety", "people")
     uses = ("mail",)
     metadata = Base.metadata
     permissions = (Permission("comments:manage", "审核和回复评论", "评论"),)
     settings = (
         Setting("comments", "评论开关", "review", "off 关闭，review 全部先审后发，trust 通过过的人直接发。写成别的都当关掉"),
-        Setting("comments_sites", "网站地址", "", "只收从这些网站发来的评论，逗号隔开，第一个用来拼文章链接"),
+        Setting("comments_sites", "网站地址", "", "只收从这些网站发来的评论，逗号隔开，第一个用来拼文章链接", careful=True),
         Setting("comments_page", "审核页的地址", "", "放在新评论的通知里"),
-        Setting("comments_api", "接口的公开地址", "", "退订链接用，比如 https://admin.example.com，后面不带斜杠"),
+        Setting("comments_api", "接口的公开地址", "", "退订链接用，比如 https://admin.example.com，后面不带斜杠", careful=True),
         Setting("comments_owner", "站长回复时的名字", "站长", "访客不能用这个昵称"),
         Setting("comments_reserved", "另外不许用的昵称", "", "逗号隔开"),
         Setting("comments_page_size", "一页几条", 20, "1 到 100"),
