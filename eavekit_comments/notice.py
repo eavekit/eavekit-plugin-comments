@@ -1,7 +1,7 @@
 """评论的通知：新评论告诉能审核的人，有人回复就发信告诉被回复的访客。"""
 import hmac
 
-from sqlalchemy import update
+from sqlalchemy import or_, select, update
 from sqlalchemy.orm import Session
 
 from .service import is_visible, mail_of
@@ -29,12 +29,12 @@ class Notice:
     def sign(self, cid: str) -> str:
         return self.vault.tag("unsubscribe", cid)
 
-    def arrived(self, db: Session, c: Comment) -> None:
-        """访客发了新评论。垃圾不提醒。"""
+    def arrived(self, db: Session, c: Comment, did: str = "") -> None:
+        """访客发了新评论，或者改了一条。垃圾不提醒。"""
         if c.state != "spam":
             waiting = "待审" if c.state == "pending" else "已公开"
-            said = f"{c.nick}（{waiting}）在 {self.site}{c.path} 说：\n{_quote(c.text)}"
-            self.host.notify(db, self.host.who_can(db, "comments:manage"), "comments", "网站有新评论", said, self.host.setting("comments_page"))
+            said = f"{c.nick}（{waiting}）在 {self.site}{c.path} {did or '说'}：\n{_quote(c.text)}"
+            self.host.notify(db, self.host.who_can(db, "comments:manage"), "comments", "有人改了评论" if did else "网站有新评论", said, self.host.setting("comments_page"))
 
     def settle(self, db: Session, c: Comment) -> None:
         """状态变了以后调：公开了就通知被回复的人，没来得及发又撤回去的就不发了。"""
@@ -48,11 +48,24 @@ class Notice:
         if not self.host.setting("comments_api"):  # 给不出退订链接就不发
             return
         to = db.get(Comment, c.parent_id) if c.parent_id and not c.told else None
-        if to and to.mail and to.mail_tag != c.mail_tag and is_visible(db, to):
+        address = self.address(db, to) if to and not self.same(to, c) and is_visible(db, to) else ""
+        if address:
             text = f"{to.nick}，你好：\n\n{c.nick} 回复了你的评论。\n\n你说：\n{_quote(to.text)}\n\n{c.nick} 说：\n{_quote(c.text)}\n\n原文：{self.site}{c.path}"
             stop = f"{self.host.setting('comments_api')}/v1/unsubscribe/{to.id}/{self.sign(to.id)}"
-            mail.later(db, key, mail_of(self.vault, to), f"{c.nick} 回复了你的评论", text, minutes=WAIT, stop=stop)
+            mail.later(db, key, address, f"{c.nick} 回复了你的评论", text, minutes=WAIT, stop=stop)
             c.told = True
+
+    def address(self, db: Session, to: Comment) -> str:
+        """回复通知发到哪里。登录了写的问账号，不然看当时留的。"""
+        if to.visitor_id:
+            visitors = self.kit.service("visitor")
+            return visitors.mail_of(db, to.visitor_id) if visitors else ""
+        return mail_of(self.vault, to) if to.mail else ""
+
+    @staticmethod
+    def same(a: Comment, b: Comment) -> bool:
+        """自己回自己的，不用通知。"""
+        return a.visitor_id == b.visitor_id if a.visitor_id or b.visitor_id else a.mail_tag == b.mail_tag
 
     def changed(self, db: Session, c: Comment) -> None:
         """正文改了：信还没寄出去的，换成新的再寄。"""
@@ -61,11 +74,21 @@ class Notice:
             c.told = False
             self.settle(db, c)
 
-    def unsubscribe(self, db: Session, cid: str, sign: str) -> bool:
-        """删掉这个人留在所有评论里的邮箱。链接不对返回假。"""
+    def farewell(self, db: Session, pid: str) -> None:
+        """有访客注销，还没寄出去的都撤下：他写的回复，和写给他的。"""
+        if mail := self.kit.service("mail"):
+            his = select(Comment.id).where(Comment.visitor_id == pid)
+            for cid in db.scalars(select(Comment.id).where(Comment.told, or_(Comment.visitor_id == pid, Comment.parent_id.in_(his)))):
+                mail.cancel(db, f"reply {cid}")
+
+    def unsubscribe(self, db: Session, cid: str, sign: str) -> str:
+        """删掉这个人留在所有评论里的邮箱；登录了写的，关掉账号的通知。返回给他看的话，链接不对是空。"""
         if not hmac.compare_digest(self.sign(cid).encode(), sign.encode()):
-            return False
+            return ""
         row = db.get(Comment, cid)
+        if row and row.visitor_id and (visitors := self.kit.service("visitor")):
+            visitors.mute(db, row.visitor_id)
+            return "已退订，以后有人回复不再发信"
         if row and row.mail_tag:
             db.execute(update(Comment).where(Comment.mail_tag == row.mail_tag).values(mail="", mail_tag=""))
-        return True
+        return "已退订，你留的邮箱也删掉了"

@@ -2,13 +2,14 @@
 
 # 评论
 
-给网站装上评论：访客不用注册就能留言，你看过了才挂出来。
+给网站装上评论，你看过了才挂出来。访客不用注册就能留言；怕有人冒名，再装上访客登录。
 
 ## 做什么
 
 - 默认全部先审后发。放宽后，留过同一个邮箱、来自同一个地址、又通过过的人直接公开。
 - 自动判垃圾：打开页面太快就发、链接太多、内容重复、填了藏起来的框。判成垃圾也只对访客说“待审”。
 - 审核能搜昵称、正文、文章和邮箱，能一次处理一批。
+- 装了[访客登录](https://github.com/eavekit/eavekit-plugin-visitor)并开着，就要登录才能写。名字跟着账号走，自己的能改能删，改过的重新审；你信得过的人能点“以后免审”。
 - 一篇文章能置顶 3 条，自己写的回复能改。访客的不能替他改。
 - 有人回复并公开 5 分钟后，发信告诉被回复的人，每封都带退订链接。
 - 邮箱加密存，一年没有新回复就清掉；IP 只存指纹，到期清掉。
@@ -51,14 +52,15 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 | `vault` | `seal(用途, 文字)` 封起来，`open(用途, 密文)` 打开，打不开抛 `ValueError`，`tag(用途, 值)` 算不能反查的指纹，最长 32 个字符 |
 | `safety` | `limiter(几次, 几秒)` 返回带 `hit(谁)` 的计数器，超了返回假；`banned(db, 谁)`；`strike(db, 谁, 原因)` 记一次可疑；`ban(db, 谁, 原因, 操作的人)` 返回 `{"id": …}`。“谁”是访客 IP 的指纹 |
 
-- 有就用的：能力 `mail`，没有就不发回复通知，邮件插件就提供它。
+- 有就用的：能力 `mail`，没有就不发回复通知，邮件插件就提供它。能力 `visitor`，没装或没开就不用登录，访客登录插件提供它。它开着时，站点要给 `/v1/comments` 放行带 Cookie 的跨域请求，来源只写网站这一个。
+- 听事件 `visitor.purged`：有人注销，按他选的留下话、去掉名字，或者都删掉。有别人回复的留个空位，不连累别人。
 - 给别人用的：往 `menu.badge` 放了待审的条数。
 
 ## 设置
 
 | 键 | 名字 | 默认 | 说明 |
 |---|---|---|---|
-| `comments` | 评论开关 | `review` | `off` 关闭，`review` 全部先审后发，`trust` 通过过的人直接发。写成别的都当关掉 |
+| `comments` | 评论开关 | `review` | `off` 关闭，`review` 全部先审后发，`trust` 通过过的人直接发。写成别的都当关掉。你点过“以后免审”的访客，两种都直接发 |
 | `comments_sites` | 网站地址 | 空 | 只收从这些网站发来的评论，逗号隔开，第一个用来拼文章链接 |
 | `comments_page` | 审核页的地址 | 空 | 放在新评论的通知里 |
 | `comments_api` | 接口的公开地址 | 空 | 退订链接用，后面不带斜杠 |
@@ -82,13 +84,14 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 
 | 接口 | 谁能调 | 做什么 |
 |---|---|---|
-| `GET /v1/comments` | 公开，只给已公开的 | 一篇文章的评论，一页一页给，带发评论要用的 `token` |
+| `GET /v1/comments` | 公开，只给已公开的 | 一篇文章的评论，一页一页给，带发评论要用的 `token`。开了访客登录时多给 `login`、自己还没审的 `waiting`，每条多给 `mine`、`old`、`edited`、`face` |
 | `POST /v1/counts` | 公开，只从网站来 | 一批文章各有几条评论 |
-| `POST /v1/comments` | 公开，只从网站来 | 发表评论，返回撤回要用的 `key` |
-| `POST /v1/comments/{cid}/delete` | 公开，凭发表时拿到的 `key` | 撤回自己的评论 |
+| `POST /v1/comments` | 公开，只从网站来；开了访客登录要先登录 | 发表评论，返回撤回要用的 `key` |
+| `POST /v1/comments/{cid}/edit` | 登录的访客，只能改自己的 | 改了重新待审，通过前先撤下，下面的回复也跟着不显示 |
+| `POST /v1/comments/{cid}/delete` | 自己写的，凭登录状态，或发表时拿到的 `key` | 撤回自己的评论 |
 | `GET /v1/unsubscribe/{cid}/{sign}` | 公开，邮件里的链接 | 退订页，只有一个按钮 |
-| `POST /v1/unsubscribe/{cid}/{sign}` | 公开，凭邮件里的签名 | 退订，并删掉留的邮箱 |
-| `GET /admin/comments` | `comments:manage` | 按状态列评论，带各状态的条数。`q` 是要搜的字 |
+| `POST /v1/unsubscribe/{cid}/{sign}` | 公开，凭邮件里的签名 | 退订。没登录写的，留的邮箱也删掉；登录了写的，关掉账号的通知 |
+| `GET /admin/comments` | `comments:manage` | 按状态列评论，带各状态的条数。`q` 是要搜的字。登录了写的多一个 `who`，是账号的资料 |
 | `POST /admin/comments/state` | `comments:manage` | 一次改最多 100 条的状态，返回每条原来的状态 |
 | `POST /admin/comments/{cid}/state` | `comments:manage` | 改状态：公开、隐藏、垃圾、删除、恢复 |
 | `POST /admin/comments/{cid}/reply` | `comments:manage` | 以站长身份回复，待审的会一起公开 |
@@ -100,7 +103,7 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 
 | 表 | 存什么 | 有没有个人信息 |
 |---|---|---|
-| `comments` | 评论 | 有，昵称、网址、正文；邮箱加密，IP 只存指纹，到期清掉 |
+| `comments` | 评论 | 有，昵称、网址、正文、访客账号的编号；邮箱加密，IP 只存指纹，到期清掉 |
 
 ## 停用和移除
 
@@ -109,6 +112,10 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 不再要了，先备份，再删 `comments` 表。操作记录里没有正文和邮箱。
 
 ## 升级记录
+
+### 0.3.0
+
+能和访客登录一起用。没装或没开访客登录，和以前一样。`comments` 表多两列 `visitor_id`、`edited` 和一个索引，由 `kit.prepare()` 自己加上。原来的评论不归任何账号，开着访客登录时显示成“旧留言”。没有升级步骤，能直接退回 0.2.2，退回后不用登录就能写，先把评论关掉再退。
 
 ### 0.2.2
 

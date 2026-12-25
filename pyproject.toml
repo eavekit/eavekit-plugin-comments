@@ -1,6 +1,6 @@
 [project]
 name = "eavekit-comments"
-version = "0.2.2+eave"  # 发版改这里、插件类里的 version、web/package.json 和升级记录，测试会核对四处一样
+version = "0.3.0+eave"  # 发版改这里、插件类里的 version、web/package.json 和升级记录，测试会核对四处一样
 description = "给网站加评论：访客不用注册，默认先审后发"
 readme = "README.md"
 requires-python = ">=3.12"

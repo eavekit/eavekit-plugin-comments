@@ -2,8 +2,8 @@ import threading
 import time
 from typing import Annotated, Any, Literal
 
-from eavekit import public
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from eavekit import Refuse, public
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi import Path as InPath
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
@@ -34,7 +34,7 @@ class Strict(BaseModel):
 class NewComment(Strict):
     path: str = Field(max_length=300)
     parent: str | None = Field(None, max_length=32)
-    nick: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=24)]
+    nick: Annotated[str, StringConstraints(strip_whitespace=True, max_length=24)] = ""  # 开了访客登录时用账号的，这里写什么都不算
     mail: Annotated[str, StringConstraints(strip_whitespace=True, max_length=200, pattern=r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$")] = ""
     link: str = Field("", max_length=300)
     text: Text
@@ -47,7 +47,7 @@ class Paths(Strict):
 
 
 class Key(Strict):
-    key: str = Field(max_length=100)
+    key: str = Field("", max_length=100)
 
 
 class State(Strict):
@@ -91,6 +91,11 @@ def build(kit) -> APIRouter:
     def visitor(request: Request) -> str:
         return kit.service("vault").tag("ip", host.client_ip(request))
 
+    def visitors():
+        """开着的访客登录，没装或没开是空。"""
+        it = kit.service("visitor")
+        return it if it and it.on else None
+
     Db = Annotated[Session, host.db()]
     Me = Annotated[Any, host.user("comments:manage")]
     Tag = Annotated[str, Depends(visitor)]
@@ -103,12 +108,17 @@ def build(kit) -> APIRouter:
 
     # ---------- 网站用 ----------
     @api.get("/v1/comments", dependencies=[public("访客看文章时加载评论，只给已公开的")])
-    def read(path: str, db: Db, before: str | None = None):
-        """一篇文章的评论，一页一页给"""
+    def read(path: str, db: Db, request: Request, response: Response, before: str | None = None):
+        """一篇文章的评论，一页一页给。开了访客登录时，多说哪几条是自己的"""
         path = path_of(path)
         if off():
             return {"open": False, "count": 0, "items": [], "next": None, "token": ""}
-        return {**service.read(db, path, before, max(1, min(get("page_size"), 100))), "token": service.form_token(kit.service("vault"), path, int(time.time()))}
+        eyes, more = None, {}
+        if it := visitors():
+            response.headers["Cache-Control"] = "private, no-store"  # 每个人看到的不一样，不能存在中间
+            eyes = service.Eyes(it, db, seen(it, db, request))
+            more = {"login": True, "waiting": [] if service.older(before) is not None else eyes.waiting(path)}
+        return {**service.read(db, path, before, max(1, min(get("page_size"), 100)), eyes), **more, "token": service.form_token(kit.service("vault"), path, int(time.time()))}
 
     @api.post("/v1/counts", dependencies=[public("文章列表上显示评论数"), Depends(from_site)])
     def count(body: Paths, db: Db):
@@ -117,22 +127,39 @@ def build(kit) -> APIRouter:
         found = service.counts(db, [p for p in paths.values() if p]) if not off() else {}
         return {raw: found.get(p, 0) for raw, p in paths.items()}
 
-    @api.post("/v1/comments", status_code=201, dependencies=[public("访客不用注册就能评论，靠限频、封禁和先审后发挡住捣乱的"), Depends(from_site)])
-    def submit(body: NewComment, db: Db, tag: Tag):
-        """发表评论"""
-        safety, vault, path = kit.service("safety"), kit.service("vault"), path_of(body.path)
-        if off():
-            raise HTTPException(403, "评论已关闭")
-        if safety.banned(db, tag):
-            raise HTTPException(403, "暂时不能评论")
-        if body.nick.casefold() in {n.strip().casefold() for n in [get("owner"), *get("reserved").split(",")]}:
-            raise HTTPException(422, "这个昵称是站长的，换一个吧")
+    def seen(it, db: Session, request: Request):
+        """看评论的是谁。停用的人照样能看，只当没登录。"""
+        try:
+            return it.who(db, request)
+        except Refuse:
+            return None
+
+    def slow(db: Session, tag: str) -> None:
+        """限频。撞线的记一次可疑。"""
+        safety = kit.service("safety")
         if not hit(tag, "per_visitor"):
             safety.strike(db, tag, "评论太频繁")
             db.commit()  # 抛错会回滚，先把这一次记下来
             raise HTTPException(429, "说得太快了，过几分钟再来")
         if not hit("all", "per_site"):
             raise HTTPException(429, "评论的人太多了，过几分钟再来")
+
+    @api.post("/v1/comments", status_code=201, dependencies=[public("访客写评论，靠限频、封禁和先审后发挡住捣乱的。开了访客登录就要先登录"), Depends(from_site)])
+    def submit(body: NewComment, request: Request, db: Db, tag: Tag):
+        """发表评论"""
+        safety, vault, path = kit.service("safety"), kit.service("vault"), path_of(body.path)
+        if off():
+            raise HTTPException(403, "评论已关闭")
+        if safety.banned(db, tag):
+            raise HTTPException(403, "暂时不能评论")
+        it = visitors()
+        who = it.must(db, request) if it else None
+        nick = who.name if who else body.nick
+        if not nick:
+            raise HTTPException(422, "写个昵称吧")
+        if nick.casefold() in {n.strip().casefold() for n in [get("owner"), *get("reserved").split(",")]}:
+            raise HTTPException(422, "这个昵称是站长的，换一个吧")
+        slow(db, tag)
         parent = None
         if body.parent:
             parent = db.get(Comment, body.parent)
@@ -141,9 +168,12 @@ def build(kit) -> APIRouter:
         age = service.form_age(vault, path, body.token, int(time.time()))
         if age is not None and age > 86_400:
             raise HTTPException(409, "页面开得太久了，刷新后再发")
-        why = service.judge(db, text=body.text, nick=body.nick, trap=body.website, age=age, min_stay=get("min_stay"), ip_tag=tag)
-        row, key = service.create(db, vault, path=path, parent=parent, nick=body.nick, mail=body.mail, link=body.link,
-                                  text=body.text, ip_tag=tag, reasons=why, trust=host.setting("comments") == "trust")
+        why = service.judge(db, text=body.text, nick=nick, trap=body.website, age=age, min_stay=get("min_stay"), ip_tag=tag)
+        said = dict(path=path, parent=parent, text=body.text, ip_tag=tag, reasons=why, trust=host.setting("comments") == "trust")
+        if who:
+            row, key = service.create_as(db, vault, who, **said), ""
+        else:
+            row, key = service.create(db, vault, nick=nick, mail=body.mail, link=body.link, **said)
         if why:
             safety.strike(db, tag, "垃圾评论")
         host.audit(db, None, "comment.new", row.id, row.state)
@@ -151,13 +181,45 @@ def build(kit) -> APIRouter:
         notice.settle(db, row)
         db.commit()
         # 判成垃圾也只说“待审”，不告诉对方是哪条规则拦的
-        return {"id": row.id, "state": "public" if row.state == "public" else "pending", "key": key, "item": service.public(row, [])}
+        return {"id": row.id, "state": "public" if row.state == "public" else "pending", "key": key, "item": item(db, row, it, who)}
 
-    @api.post("/v1/comments/{cid}/delete", dependencies=[public("访客撤回自己的评论，凭发表时拿到的凭据"), Depends(from_site)])
-    def withdraw(cid: Cid, body: Key, db: Db):
+    def item(db: Session, row: Comment, it, who) -> dict:
+        out = service.public(row, [])
+        if it:
+            service.Eyes(it, db, who).look([(row, out)])
+        return out
+
+    @api.post("/v1/comments/{cid}/edit", dependencies=[public("登录了的访客改自己的评论，改过要重新审"), Depends(from_site)])
+    def redo(cid: Cid, body: Reply, request: Request, db: Db, tag: Tag):
+        """改自己的评论，重新审过才公开"""
+        it = visitors()
+        if off() or not it:
+            raise HTTPException(403, "评论已关闭" if off() else "没有开访客登录，不能改")
+        if kit.service("safety").banned(db, tag):
+            raise HTTPException(403, "暂时不能评论")
+        who, row = it.must(db, request), db.get(Comment, cid)
+        if not row or row.visitor_id != who.id or row.state == "deleted":
+            raise HTTPException(404, "没找到这条评论")
+        if row.text == body.text:
+            return {"id": row.id, "state": "public" if row.state == "public" else "pending", "item": item(db, row, it, who)}
+        slow(db, tag)
+        spam, stay = row.state == "spam", get("min_stay")
+        why = service.judge(db, text=body.text, nick=row.nick, trap="", age=stay, min_stay=stay, ip_tag=tag, but=row.id)
+        service.redo(row, body.text, why or (row.reasons if spam else []))  # 判成垃圾的，改一改也不会自己出来
+        notice.settle(db, row)
+        host.audit(db, None, "comment.edited", row.id, row.state)
+        notice.arrived(db, row, "改了")
+        db.commit()
+        return {"id": row.id, "state": "pending", "item": item(db, row, it, who)}
+
+    @api.post("/v1/comments/{cid}/delete", dependencies=[public("访客撤回自己的评论，凭登录状态，或发表时拿到的凭据"), Depends(from_site)])
+    def withdraw(cid: Cid, body: Key, request: Request, db: Db):
         """撤回自己的评论"""
-        row = db.get(Comment, cid)
-        if not row or not row.key_hash or row.key_hash != digest(body.key) or row.state == "deleted":
+        row, it = db.get(Comment, cid), visitors()
+        if not row or row.state == "deleted":
+            raise HTTPException(404, "没找到这条评论")
+        who = it.who(db, request) if it and row.visitor_id else None
+        if not (who and who.id == row.visitor_id) and not (row.key_hash and row.key_hash == digest(body.key)):
             raise HTTPException(404, "没找到这条评论")
         service.move(row, "deleted")
         notice.settle(db, row)
@@ -173,19 +235,20 @@ def build(kit) -> APIRouter:
     @api.get("/v1/unsubscribe/{cid}/{sign}", dependencies=[public("邮件里的退订链接，打开只显示一个按钮，免得邮箱预先访问就退订了")])
     def ask_stop(cid: Cid, sign: str):
         """退订页，只有一个按钮"""
-        return page("不再接收回复通知？", form='<form method="post"><button>退订，并删掉我留的邮箱</button></form>')
+        return page("不再接收回复通知？", form='<form method="post"><button>退订</button></form>')
 
     @api.post("/v1/unsubscribe/{cid}/{sign}", dependencies=[public("凭邮件里的签名退订，邮箱自带的退订按钮也用它")])
     def stop(cid: Cid, sign: str, db: Db):
-        """退订，并删掉留的邮箱"""
-        if not notice.unsubscribe(db, cid, sign):
+        """退订。没登录写的，留的邮箱也删掉"""
+        if not (done := notice.unsubscribe(db, cid, sign)):
             return page("链接不对，从邮件里重新打开试试", 404)
         db.commit()
-        return page("已退订，你留的邮箱也删掉了")
+        return page(done)
 
     # ---------- 审核 ----------
     def card(c: Comment) -> dict:
-        return {**service.public(c), "path": c.path, "text": c.text, "state": c.state, "mail": service.mail_of(kit.service("vault"), c), "reasons": c.reasons}
+        return {**service.public(c), "path": c.path, "text": c.text, "state": c.state, "mail": service.mail_of(kit.service("vault"), c), "reasons": c.reasons,
+                "visitor": c.visitor_id, "edited": c.edited}
 
     def cards(db: Session, rows: list[Comment]) -> list[dict]:
         """带上楼里已公开的回复，回复别人的带上原话，审核时不用再去翻。"""
@@ -193,7 +256,13 @@ def build(kit) -> APIRouter:
         for r in db.scalars(select(Comment).where(Comment.root_id.in_(replies), Comment.state == "public").order_by(Comment.created, Comment.id)):
             replies[r.root_id].append(card(r))
         parents = {p.id: {"nick": p.nick, "text": p.text} for p in db.scalars(select(Comment).where(Comment.id.in_([c.parent_id for c in rows if c.parent_id])))}
-        return [{**card(c), "replies": replies.get(c.id, []), "to": parents.get(c.parent_id)} for c in rows]
+        out = [{**card(c), "replies": replies.get(c.id, []), "to": parents.get(c.parent_id)} for c in rows]
+        if it := kit.service("visitor"):  # 登录了写的，带上账号的资料：邮箱验证过还是 GitHub，有没有免审、停用
+            every = [x for c in out for x in (c, *c["replies"])]
+            people = it.cards(db, [x["visitor"] for x in every if x["visitor"]])
+            for x in every:
+                x["who"] = people.get(x["visitor"])
+        return out
 
     def pick(db: Session, cid: Cid) -> Comment:
         row = db.get(Comment, cid)

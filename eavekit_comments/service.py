@@ -9,6 +9,7 @@ from .ids import digest, new_key, now_ms
 from .store import Comment
 from .text import clean_link, link_count, render
 
+GONE = "已注销"
 PINS = 3  # 一篇文章最多置顶几条
 PATH = re.compile(r"/(?:[\w\-.%~\u4e00-\u9fff]+/)*")
 
@@ -47,6 +48,31 @@ def public(c: Comment, replies: list | None = None) -> dict:
     return out if replies is None else {**out, "replies": replies}
 
 
+class Eyes:
+    """开了访客登录时，按正在看的人给每条加几样：是不是他的、是不是旧留言、改没改过、头像。"""
+
+    def __init__(self, visitors, db: Session, who):
+        self.visitors, self.db, self.me = visitors, db, who.id if who else ""
+
+    def look(self, got: list[tuple[Comment, dict]]) -> None:
+        faces = self.visitors.faces(self.db, [c.visitor_id for c, _ in got if c.visitor_id])
+        for c, out in got:
+            mine = bool(self.me) and c.visitor_id == self.me
+            out |= {"mine": mine, "edited": c.edited, "face": faces.get(c.visitor_id, "")}
+            out["old"] = not c.visitor_id and not c.owner and c.nick != GONE
+            if mine:
+                out["text"] = c.text  # 改的时候要原文
+
+    def waiting(self, path: str) -> list[dict]:
+        """他自己还没审的，只给他看。判成垃圾的也只说待审。"""
+        if not self.me:
+            return []
+        mine = select(Comment).where(Comment.visitor_id == self.me, Comment.path == path, Comment.state.in_(("pending", "spam")))
+        got = [(c, public(c)) for c in self.db.scalars(mine.order_by(Comment.created.desc()).limit(50))]
+        self.look(got)
+        return [out for _, out in got]
+
+
 def older(before: str | None):
     """翻页位置是“时间.编号”，同一毫秒的评论也不会漏。"""
     stamp, _, last = (before or "").partition(".")
@@ -75,7 +101,7 @@ def is_visible(db: Session, c: Comment) -> bool:
     return c.state == "public" and (not c.root_id or db.get(Comment, c.root_id).state == "public")
 
 
-def read(db: Session, path: str, before: str | None, size: int) -> dict:
+def read(db: Session, path: str, before: str | None, size: int, eyes: Eyes | None = None) -> dict:
     every = select(Comment).where(Comment.path == path, Comment.state == "public", Comment.root_id.is_(None))
     roots, after = paged(db, every.where(~Comment.pinned), before, size)
     if older(before) is None:  # 置顶的只放在第一页最前面
@@ -83,9 +109,13 @@ def read(db: Session, path: str, before: str | None, size: int) -> dict:
     replies: dict[str, list] = {c.id: [] for c in roots}
     if roots:
         for r in db.scalars(select(Comment).where(Comment.root_id.in_(replies), Comment.state == "public").order_by(Comment.created, Comment.id)):
-            replies[r.root_id].append(public(r))
+            replies[r.root_id].append(r)
+    shown = {c.id: (c, public(c)) for c in (*roots, *(r for some in replies.values() for r in some))}
+    if eyes:
+        eyes.look(list(shown.values()))
+    items = [{**shown[c.id][1], "replies": [shown[r.id][1] for r in replies[c.id]]} for c in roots]
     count = db.scalar(select(func.count()).select_from(Comment).where(Comment.path == path, visible()))
-    return {"open": True, "count": count, "items": [public(c, replies[c.id]) for c in roots], "next": after}
+    return {"open": True, "count": count, "items": items, "next": after}
 
 
 def counts(db: Session, paths: list[str]) -> dict[str, int]:
@@ -93,7 +123,7 @@ def counts(db: Session, paths: list[str]) -> dict[str, int]:
     return {p: found.get(p, 0) for p in paths}
 
 
-def judge(db: Session, *, text: str, nick: str, trap: str, age: int | None, min_stay: int, ip_tag: str) -> list[str]:
+def judge(db: Session, *, text: str, nick: str, trap: str, age: int | None, min_stay: int, ip_tag: str, but: str = "") -> list[str]:
     """返回像垃圾评论的理由，空列表表示没问题。"""
     why = []
     if trap:
@@ -104,7 +134,7 @@ def judge(db: Session, *, text: str, nick: str, trap: str, age: int | None, min_
         why.append(f"停留 {max(age, 0)} 秒")
     if (links := link_count(text) + link_count(nick)) >= 3:
         why.append(f"{links} 个链接")
-    same = select(Comment.id).where(Comment.text == text, Comment.created > now_ms() - 86_400_000, ~Comment.owner)
+    same = select(Comment.id).where(Comment.text == text, Comment.created > now_ms() - 86_400_000, ~Comment.owner, Comment.id != but)
     if db.scalar(same.where(or_(Comment.ip_tag == ip_tag, func.length(Comment.text) > 20)).limit(1)):
         why.append("重复内容")
     return why
@@ -115,13 +145,45 @@ def create(db: Session, vault, *, path: str, parent: Comment | None, nick: str, 
     mail, key = mail.strip().lower(), new_key()
     mail_tag = vault.tag("mail", mail) if mail else ""
     known = trust and mail_tag and db.scalar(select(Comment.id).where(Comment.mail_tag == mail_tag, Comment.ip_tag == ip_tag, Comment.state == "public").limit(1))
+    return add(db, key, path=path, parent=parent, nick=nick, mail=vault.seal("comments.mail", mail), mail_tag=mail_tag, avatar=vault.tag("face", f"{nick}|{mail}")[:16],
+               link=clean_link(link), text=text, ip_tag=ip_tag, reasons=reasons, direct=bool(known)), key
+
+
+def create_as(db: Session, vault, who, *, path: str, parent: Comment | None, text: str, ip_tag: str, reasons: list[str], trust: bool) -> Comment:
+    """登录了的访客写的，名字和网址跟着账号走。站长点过免审的直接公开；放宽时，账号里有通过的也直接公开。"""
+    known = who.trusted or trust and db.scalar(select(Comment.id).where(Comment.visitor_id == who.id, Comment.state == "public").limit(1))
+    return add(db, "", path=path, parent=parent, nick=who.name, avatar=vault.tag("face", who.id)[:16], link=clean_link(who.link),
+               text=text, ip_tag=ip_tag, reasons=reasons, direct=bool(known), visitor_id=who.id)
+
+
+def add(db: Session, key: str, *, path: str, parent: Comment | None, text: str, reasons: list[str], direct: bool, **more) -> Comment:
     row = Comment(
         path=path, parent_id=parent.id if parent else None, root_id=(parent.root_id or parent.id) if parent else None,
-        nick=nick, mail=vault.seal("comments.mail", mail), mail_tag=mail_tag, avatar=vault.tag("face", f"{nick}|{mail}")[:16], link=clean_link(link),
-        text=text, html=render(text), state="spam" if reasons else "public" if known else "pending", reasons=reasons, ip_tag=ip_tag, key_hash=digest(key))
+        text=text, html=render(text), state="spam" if reasons else "public" if direct else "pending", reasons=reasons, key_hash=digest(key) if key else "", **more)
     db.add(row)
     db.flush()
-    return row, key
+    return row
+
+
+def redo(c: Comment, text: str, reasons: list[str]) -> None:
+    """访客改自己的一条，改过的都要重新审，免审的人也一样。"""
+    c.text, c.html, c.edited, c.updated, c.reasons = text, render(text), True, now_ms(), reasons
+    c.state, c.pinned = "spam" if reasons else "pending", False
+
+
+def farewell(db: Session, pid: str, how: str) -> None:
+    """注销的人的留言。keep 是去掉名字留下话；delete 是都删掉，有别人回复的只留个空位，不连累别人。"""
+    blank = dict(nick=GONE, avatar="", link="", mail="", mail_tag="", ip_tag="", key_hash="", visitor_id="")
+    quick = {"synchronize_session": False}
+    if how == "keep":
+        db.execute(update(Comment).where(Comment.visitor_id == pid).values(**blank), execution_options=quick)
+        return
+    child = aliased(Comment)
+    lonely = select(Comment.id).where(Comment.visitor_id == pid, ~exists().where(or_(child.parent_id == Comment.id, child.root_id == Comment.id)))
+    while ids := list(db.scalars(lonely.limit(500))):  # 自己回自己的，从最里面一层层往外删
+        db.execute(delete(Comment).where(Comment.id.in_(ids)), execution_options=quick)
+    empty = dict(text="", html=render("（已删除）"), reasons=[], edited=False)
+    db.execute(update(Comment).where(Comment.visitor_id == pid).values(**blank, **empty), execution_options=quick)
 
 
 def answer(db: Session, to: Comment, text: str, owner_name: str) -> Comment:

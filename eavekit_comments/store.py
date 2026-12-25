@@ -12,7 +12,8 @@ class Base(DeclarativeBase):
 class Comment(Base):
     """评论。邮箱加密，IP 只存指纹，到期清掉"""
     __tablename__ = "comments"
-    __table_args__ = (Index("ix_comments_page", "path", "state", "root_id", "created"), Index("ix_comments_queue", "state", "created"))
+    __table_args__ = (Index("ix_comments_page", "path", "state", "root_id", "created"), Index("ix_comments_queue", "state", "created"),
+                      Index("ix_comments_visitor", "visitor_id"))
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     legacy_id: Mapped[str | None] = mapped_column(String(64), unique=True)  # Twikoo 的编号，重复导入靠它去重
@@ -34,5 +35,7 @@ class Comment(Base):
     key_hash: Mapped[str] = mapped_column(String(64), default="")  # 访客删自己评论的凭据
     told: Mapped[bool] = mapped_column(default=False)  # 通知过被回复的人
     pinned: Mapped[bool] = mapped_column(default=False, server_default=false())  # 置顶，只有楼主那一层能置
+    visitor_id: Mapped[str] = mapped_column(String(32), default="", server_default="")  # 登录了的访客写的，空的是旧留言和站长的
+    edited: Mapped[bool] = mapped_column(default=False, server_default=false())  # 访客自己改过
     created: Mapped[int] = mapped_column(default=now_ms)
     updated: Mapped[int] = mapped_column(default=now_ms)

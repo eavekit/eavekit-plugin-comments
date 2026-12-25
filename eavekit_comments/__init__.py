@@ -1,10 +1,12 @@
-"""评论：访客不用注册就能发，站长审核。声明和接线放这里。"""
+"""评论：访客写，站长审核。装了访客登录就要先登录。声明和接线放这里。"""
 
-from eavekit import Permission, Plugin, Setting, Task
+from eavekit import Migration, Permission, Plugin, Setting, Task
 from sqlalchemy import func, select
+from sqlalchemy import text as sql
 
 from . import service
 from .api import build
+from .notice import Notice
 from .store import Base, Comment
 
 
@@ -12,9 +14,9 @@ class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.2.2"
+    version = "0.3.0"
     needs = ("vault", "safety", "people")
-    uses = ("mail",)
+    uses = ("mail", "visitor")
     metadata = Base.metadata
     permissions = (Permission("comments:manage", "审核和回复评论", "评论"),)
     settings = (
@@ -32,8 +34,11 @@ class Comments(Plugin):
         Setting("comments_trash_days", "删掉的留几天", 7, "0 到 3650", least=0, most=3650),
         Setting("comments_tag_days", "IP 指纹留几天", 30, "0 到 3650", least=0, most=3650),
     )
+    # 框架会给老表补列，索引要自己补
+    migrations = (Migration("visitor_index", lambda db: db.execute(sql("CREATE INDEX IF NOT EXISTS ix_comments_visitor ON comments (visitor_id)"))),)
     tasks = (Task("清理评论", "sweep", 1440),)
     slots = {"menu.badge": "waiting"}
+    on = {"visitor.purged": "farewell"}
 
     def routers(self):
         return [build(self.kit)]
@@ -43,6 +48,11 @@ class Comments(Plugin):
         if not self.kit.host.can(user, "comments:manage"):
             return 0
         return db.scalar(select(func.count()).select_from(Comment).where(Comment.state == "pending"))
+
+    def farewell(self, db, pid: str, how: str) -> None:
+        """有访客注销了，跟着那边的事务一起提交。"""
+        Notice(self.kit).farewell(db, pid)
+        service.farewell(db, pid, how)
 
     def sweep(self, db):
         host = self.kit.host
