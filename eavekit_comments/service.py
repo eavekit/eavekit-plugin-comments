@@ -1,0 +1,144 @@
+import hmac
+import re
+
+from sqlalchemy import and_, delete, exists, func, or_, select, update
+from sqlalchemy.orm import Session, aliased
+
+from .ids import digest, new_key, now_ms
+from .store import Comment
+from .text import clean_link, link_count, render
+
+PATH = re.compile(r"/(?:[\w\-.%~\u4e00-\u9fff]+/)*")
+
+
+def clean_path(path: str) -> str | None:
+    """统一成以斜杠结尾的站内地址，/posts/a 和 /posts/a/ 算同一篇。"""
+    path = path.split("?")[0].split("#")[0]
+    path = path.removesuffix("index.html")
+    path = path if path.endswith("/") else path + "/"
+    return path if len(path) <= 300 and PATH.fullmatch(path) else None
+
+
+def form_token(vault, path: str, now: int) -> str:
+    return f"{now}.{vault.tag('form', f'{path}|{now}')}"
+
+
+def form_age(vault, path: str, token: str, now: int) -> int | None:
+    """表单打开了多少秒；签名不对返回 None。"""
+    stamp, _, sign = token.partition(".")
+    if not (stamp.isascii() and stamp.isdigit() and len(stamp) < 14):
+        return None
+    good = vault.tag("form", f"{path}|{int(stamp)}")
+    return now - int(stamp) if hmac.compare_digest(good.encode(), sign.encode()) else None
+
+
+def mail_of(vault, c: Comment) -> str:
+    """访客留的邮箱。解不开的当没留，不能因为一条坏的整页都打不开。"""
+    try:
+        return vault.open("comments.mail", c.mail)
+    except ValueError:
+        return ""
+
+
+def public(c: Comment, replies: list | None = None) -> dict:
+    out = {"id": c.id, "nick": c.nick, "avatar": c.avatar, "link": c.link, "html": c.html, "time": c.created, "owner": c.owner, "parent": c.parent_id}
+    return out if replies is None else {**out, "replies": replies}
+
+
+def older(before: str | None):
+    """翻页位置是“时间.编号”，同一毫秒的评论也不会漏。"""
+    stamp, _, last = (before or "").partition(".")
+    if not (stamp.isascii() and stamp.isdigit() and len(stamp) < 16 and last.isascii() and last.isalnum()):
+        return None
+    return or_(Comment.created < int(stamp), and_(Comment.created == int(stamp), Comment.id < last))
+
+
+def paged(db: Session, query, before: str | None, size: int) -> tuple[list[Comment], str | None]:
+    where = older(before)
+    if where is not None:
+        query = query.where(where)
+    rows = list(db.scalars(query.order_by(Comment.created.desc(), Comment.id.desc()).limit(size + 1)))
+    more = len(rows) > size
+    rows = rows[:size]
+    return rows, f"{rows[-1].created}.{rows[-1].id}" if more else None
+
+
+def visible():
+    """公开，并且所在楼层也公开：楼主被隐藏时，下面的回复一起不显示。"""
+    root = aliased(Comment)
+    return and_(Comment.state == "public", ~exists().where(root.id == Comment.root_id, root.state != "public"))
+
+
+def is_visible(db: Session, c: Comment) -> bool:
+    return c.state == "public" and (not c.root_id or db.get(Comment, c.root_id).state == "public")
+
+
+def read(db: Session, path: str, before: str | None, size: int) -> dict:
+    roots, after = paged(db, select(Comment).where(Comment.path == path, Comment.state == "public", Comment.root_id.is_(None)), before, size)
+    replies: dict[str, list] = {c.id: [] for c in roots}
+    if roots:
+        for r in db.scalars(select(Comment).where(Comment.root_id.in_(replies), Comment.state == "public").order_by(Comment.created, Comment.id)):
+            replies[r.root_id].append(public(r))
+    count = db.scalar(select(func.count()).select_from(Comment).where(Comment.path == path, visible()))
+    return {"open": True, "count": count, "items": [public(c, replies[c.id]) for c in roots], "next": after}
+
+
+def counts(db: Session, paths: list[str]) -> dict[str, int]:
+    found = dict(db.execute(select(Comment.path, func.count()).where(Comment.path.in_(paths), visible()).group_by(Comment.path)).all())
+    return {p: found.get(p, 0) for p in paths}
+
+
+def judge(db: Session, *, text: str, nick: str, trap: str, age: int | None, min_stay: int, ip_tag: str) -> list[str]:
+    """返回像垃圾评论的理由，空列表表示没问题。"""
+    why = []
+    if trap:
+        why.append("填了隐藏字段")
+    if age is None:
+        why.append("表单签名不对")
+    elif age < min_stay:
+        why.append(f"停留 {max(age, 0)} 秒")
+    if (links := link_count(text) + link_count(nick)) >= 3:
+        why.append(f"{links} 个链接")
+    same = select(Comment.id).where(Comment.text == text, Comment.created > now_ms() - 86_400_000, ~Comment.owner)
+    if db.scalar(same.where(or_(Comment.ip_tag == ip_tag, func.length(Comment.text) > 20)).limit(1)):
+        why.append("重复内容")
+    return why
+
+
+def create(db: Session, vault, *, path: str, parent: Comment | None, nick: str, mail: str, link: str, text: str,
+           ip_tag: str, reasons: list[str], trust: bool) -> tuple[Comment, str]:
+    mail, key = mail.strip().lower(), new_key()
+    mail_tag = vault.tag("mail", mail) if mail else ""
+    known = trust and mail_tag and db.scalar(select(Comment.id).where(Comment.mail_tag == mail_tag, Comment.ip_tag == ip_tag, Comment.state == "public").limit(1))
+    row = Comment(
+        path=path, parent_id=parent.id if parent else None, root_id=(parent.root_id or parent.id) if parent else None,
+        nick=nick, mail=vault.seal("comments.mail", mail), mail_tag=mail_tag, avatar=vault.tag("face", f"{nick}|{mail}")[:16], link=clean_link(link),
+        text=text, html=render(text), state="spam" if reasons else "public" if known else "pending", reasons=reasons, ip_tag=ip_tag, key_hash=digest(key))
+    db.add(row)
+    db.flush()
+    return row, key
+
+
+def answer(db: Session, to: Comment, text: str, owner_name: str) -> Comment:
+    row = Comment(path=to.path, parent_id=to.id, root_id=to.root_id or to.id, nick=owner_name, avatar="owner", text=text, html=render(text), state="public", owner=True)
+    db.add(row)
+    db.flush()
+    return row
+
+
+def move(c: Comment, state: str) -> None:
+    if state == "deleted" and c.state != "deleted":
+        c.was = c.state
+    c.state, c.updated = state, now_ms()
+
+
+def sweep(db: Session, trash_days: int, ip_tag_days: int) -> None:
+    """到期清理：回收站、IP 指纹、一年没有新回复的邮箱。"""
+    now, day = now_ms(), 86_400_000
+    gone = list(db.scalars(select(Comment.id).where(Comment.state == "deleted", Comment.updated < now - trash_days * day)))
+    db.execute(update(Comment).where(Comment.parent_id.in_(gone)).values(parent_id=None))  # SQLite 默认不管外键，自己来
+    db.execute(delete(Comment).where(or_(Comment.root_id.in_(gone), Comment.id.in_(gone))))
+    db.execute(update(Comment).where(Comment.ip_tag != "", Comment.created < now - ip_tag_days * day).values(ip_tag=""))
+    busy = select(func.coalesce(Comment.root_id, Comment.id)).where(Comment.created > now - 365 * day)
+    quiet = update(Comment).where(Comment.mail != "", func.coalesce(Comment.root_id, Comment.id).not_in(busy)).values(mail="", mail_tag="")
+    db.execute(quiet, execution_options={"synchronize_session": False})

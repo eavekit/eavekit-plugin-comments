@@ -1,13 +1,51 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { createExample, examplePlugin } from './index.js'
+import { commentsPlugin, createComments } from './index.js'
+
+const make = () => {
+  const sent = []
+  const api = {
+    get: async (_, { state, before }) => ({ items: [{ id: before ? 'b' : 'a', state, replies: [] }], next: before ? null : '1.a', totals: { pending: 2 } }),
+    post: async (path, body) => { sent.push([path, body]); return { id: 'new' } }
+  }
+  const lifted = []
+  return { sent, lifted, c: createComments({ api }, { liftBan: async id => lifted.push(id) }) }
+}
 
 test('报名字、版本和菜单', () => {
-  assert.deepEqual(examplePlugin({ menus: [{ path: '/example' }] }), { name: 'example', protocol: '0.1', requires: [], menus: [{ path: '/example' }] })
+  assert.deepEqual(commentsPlugin(), { name: 'comments', protocol: '0.1', requires: [], menus: [] })
 })
-test('写的内容会转义', async () => {
-  const asked = [], host = { api: { get: async () => ({ rows: [1] }), post: async path => asked.push(path) } }
-  const it = createExample(host)
-  await it.add('a&b')
-  assert.deepEqual([await it.list(), asked], [[1], ['/example?text=a%26b']])
+test('翻页接在后面，换了标签旧结果不算', async () => {
+  const { c } = make()
+  await c.load()
+  await c.load(true)
+  assert.deepEqual(c.items().map(x => x.id), ['a', 'b'])
+  const late = c.load()
+  c.pick('spam')
+  await late
+  assert.equal(c.items(), null)
+})
+test('通过和撤销；同一条不会重复处理', async () => {
+  const { c, sent } = make()
+  await c.load()
+  const [done, again] = await Promise.all([c.move('a', 'public'), c.move('a', 'spam')])
+  assert.equal(again, null)
+  await done.undo()
+  assert.deepEqual(sent, [['/admin/comments/a/state', { state: 'public' }], ['/admin/comments/a/state', { state: 'pending' }]])
+})
+test('封禁能撤销', async () => {
+  const { c, sent, lifted } = make()
+  await c.load()
+  await (await c.ban('a')).undo()
+  assert.deepEqual(lifted, ['new'])
+  assert.deepEqual(sent.at(-1), ['/admin/comments/a/state', { state: 'restore' }])
+})
+test('回复以后草稿清掉，空的不发', async () => {
+  const { c, sent } = make()
+  await c.load()
+  assert.equal(await c.reply('a'), null)
+  c.s.drafts.a = ' 谢谢 '
+  await (await c.reply('a')).undo()
+  assert.deepEqual(sent, [['/admin/comments/a/reply', { text: '谢谢' }], ['/admin/comments/new/state', { state: 'deleted' }], ['/admin/comments/a/state', { state: 'pending' }]])
+  assert.deepEqual(c.s.drafts, {})
 })

@@ -6,11 +6,12 @@ import pytest
 from eavekit import Host, Kit
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.testclient import TestClient
+from safe import Safe
 from sqlalchemy import create_engine, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import QueuePool
 
-from eavekit_example import Example
+from eavekit_comments import Comments
 
 PG = os.environ.get("EAVEKIT_TEST_DB")
 
@@ -19,13 +20,20 @@ class Me:
     id = 1
 
 
+SITE = "https://www.example.com"
+EASY = {"comments_sites": SITE, "comments_page": "https://admin.example.com/#comments", "comments_api": "https://admin.example.com",
+        "comments_min_stay": 0, "comments_per_visitor": 100, "comments_per_site": 1000}  # 测试一口气发很多条，别被限频拦下
+
+
 class Site(Host):
     """请求头 x-can 写着有哪些权限，不带就是没登录。"""
+
+    capabilities = frozenset({"people"})
 
     def __init__(self, folder):
         # 只有一个连接：一个请求占了两个就会卡住，测试里马上能发现
         self.eng = create_engine(PG or f"sqlite:///{folder}/t.db", poolclass=QueuePool, pool_size=1, max_overflow=0, pool_timeout=3)
-        self.stored = {}
+        self.stored, self.told, self.log = dict(EASY), [], []
         if PG:
             with self.eng.begin() as c:
                 c.execute(text("DROP SCHEMA public CASCADE"))
@@ -60,6 +68,43 @@ class Site(Host):
     def setting(self, key, default=None):
         return self.stored.get(key, default)
 
+    def who_can(self, db, perm):
+        return [1]
+
+    def client_ip(self, request):
+        return request.headers.get("x-ip", "")
+
+    def notify(self, db, user_ids, kind, title, body="", link=""):
+        self.told.append((title, body, link))
+
+    def audit(self, db, user, action, target="", detail="", request=None):
+        self.log.append((user and user.id, action, detail))
+
+
+class Bench:
+    """一个访客、一个站长，外加常用的几个动作。"""
+
+    def __init__(self, site, more=()):
+        self.host, self.safe = site, Safe()
+        self.kit = Kit(site, [self.safe, *more, Comments()])
+        self.kit.prepare()
+        self.kit.start()
+        app = FastAPI()
+        app.include_router(self.kit.router())
+        self.site = TestClient(app, headers={"origin": SITE})
+        self.admin = TestClient(app, headers={"x-can": "comments:manage"})
+        self.make = sessionmaker(site.eng)
+
+    def say(self, text="你好", ip="1.2.3.4", path="/posts/a/", token=None, **more):
+        token = token or self.site.get("/v1/comments", params={"path": path}).json()["token"]
+        return self.site.post("/v1/comments", headers={"x-ip": ip}, json={"path": path, "nick": "路人", "text": text, "token": token, **more})
+
+    def read(self, path="/posts/a/", **more):
+        return self.site.get("/v1/comments", params={"path": path, **more}).json()
+
+    def set(self, cid, state):
+        return self.admin.post(f"/admin/comments/{cid}/state", json={"state": state})
+
 
 @pytest.fixture
 def site(tmp_path):
@@ -69,16 +114,12 @@ def site(tmp_path):
 
 
 @pytest.fixture
-def kit(site):
-    it = Kit(site, [Example()])
-    it.prepare()
-    it.start()
+def bench(site):
+    it = Bench(site)
     yield it
-    it.stop()
+    it.kit.stop()
 
 
 @pytest.fixture
-def client(kit):
-    app = FastAPI()
-    app.include_router(kit.router())
-    return TestClient(app, headers={"x-can": "example:edit"})
+def kit(bench):
+    return bench.kit
