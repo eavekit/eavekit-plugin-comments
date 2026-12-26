@@ -79,7 +79,7 @@ def test_change_goes_back_to_review(bench):
     assert made["state"] == "public"  # 站长点过免审
     url = f"/v1/comments/{made['id']}/edit"
     assert bench.site.post(url, headers={"x-who": "b"}, json={"text": "替他改"}).status_code == 404
-    assert bench.site.post(url, json={"text": "没登录"}).status_code == 401
+    assert bench.site.post(url, json={"text": "未登录"}).status_code == 401
     assert bench.site.post(url, headers={"x-who": "a", "origin": "https://evil.example.net"}, json={"text": "别的网站"}).status_code == 403
     assert bench.site.post(url, headers={"x-who": "a"}, json={"text": "第一版"}).json()["state"] == "public"  # 没改
     got = bench.site.post(url, headers={"x-who": "a"}, json={"text": "第 **二** 版"}).json()

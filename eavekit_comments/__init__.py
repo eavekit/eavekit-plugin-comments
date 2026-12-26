@@ -19,7 +19,7 @@ class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.3.5"
+    version = "0.3.6"
     project = "eavekit/eavekit-plugin-comments"
     tags = ("网站", "访客")
     depends = ("eavekit/eavekit-plugin-safety >=0.1,<0.2",)
@@ -30,20 +30,20 @@ class Comments(Plugin):
     sealed = (("comments", "mail", "comments.mail"),)
     permissions = (Permission("comments:manage", "审核和回复评论", "评论"),)
     settings = (
-        Setting("comments", "评论开关", "review", "off 关闭，review 全部先审后发，trust 通过过的人直接发。写成别的都当关掉"),
-        Setting("comments_login", "必须登录才能写", False, "开访客登录时一起打开。开着而访客登录用不了时，谁也不能留言，不会退回成不登录就能写", careful=True),
-        Setting("comments_sites", "网站地址", "", "只收从这些网站发来的评论，逗号隔开，第一个用来拼文章链接", careful=True),
-        Setting("comments_page", "审核页的地址", "", "放在新评论的通知里"),
-        Setting("comments_api", "接口的公开地址", "", "退订链接用，比如 https://admin.example.com，后面不带斜杠", careful=True),
-        Setting("comments_owner", "站长回复时的名字", "站长", "访客不能用这个昵称"),
-        Setting("comments_reserved", "另外不许用的昵称", "", "逗号隔开"),
-        Setting("comments_page_size", "一页几条", 20, "1 到 100", least=1, most=100),
-        Setting("comments_min_stay", "最少停留几秒", 3, "打开页面不到这么久就发的，当成垃圾，0 到 600", least=0, most=600),
-        Setting("comments_per_visitor", "一个访客最多发几条", 5, "在下面说的一段时间里，0 到 1000", least=0, most=1000),
-        Setting("comments_per_site", "全站最多收几条", 30, "在下面说的一段时间里，0 到 10000", least=0, most=10_000),
-        Setting("comments_window", "一段时间是几秒", 600, "1 到 2592000，也就是 30 天", least=1, most=2_592_000),
-        Setting("comments_trash_days", "删掉的留几天", 7, "0 到 3650", least=0, most=3650),
-        Setting("comments_tag_days", "IP 指纹留几天", 30, "0 到 3650", least=0, most=3650),
+        Setting("comments", "评论开关", "review", "off 关闭；review 全部审核后公开；trust 曾通过审核的访客免审核。其他值视为关闭"),
+        Setting("comments_login", "登录后才能评论", False, "启用访客登录时一并启用。启用后如果访客登录不可用，所有人都无法评论，不会自动改为免登录评论", careful=True),
+        Setting("comments_sites", "网站地址", "", "只接收来自这些网站的评论，多个用逗号分隔；第一个用于生成文章链接", careful=True),
+        Setting("comments_page", "审核页的地址", "", "用于新评论通知"),
+        Setting("comments_api", "接口的公开地址", "", "退订链接用，比如 https://admin.example.com，末尾不带斜杠", careful=True),
+        Setting("comments_owner", "站长回复时的名字", "站长", "访客不能使用此昵称"),
+        Setting("comments_reserved", "保留昵称", "", "逗号隔开"),
+        Setting("comments_page_size", "每页评论数", 20, "1 到 100", least=1, most=100),
+        Setting("comments_min_stay", "最短停留秒数", 3, "打开页面后在此时间内提交的评论视为垃圾评论，0 到 600", least=0, most=600),
+        Setting("comments_per_visitor", "单个访客评论上限", 5, "在“限频周期”内，0 到 1000", least=0, most=1000),
+        Setting("comments_per_site", "全站评论上限", 30, "在“限频周期”内，0 到 10000", least=0, most=10_000),
+        Setting("comments_window", "限频周期（秒）", 600, "1 到 2592000，也就是 30 天", least=1, most=2_592_000),
+        Setting("comments_trash_days", "已删除评论保留天数", 7, "0 到 3650", least=0, most=3650),
+        Setting("comments_tag_days", "IP 指纹保留天数", 30, "0 到 3650", least=0, most=3650),
     )
     # 框架会给老表补列，索引要自己补
     migrations = (Migration("visitor_index", visitor_index),)
@@ -78,7 +78,7 @@ class Comments(Plugin):
     def troubles(self, db) -> dict[str, str]:
         host, it = self.kit.host, self.kit.service("visitor")
         shut = host.setting("comments") in ("review", "trust") and host.setting("comments_login") and not (it and it.on)
-        return {"comments login": "设了必须登录才能留言，但访客登录没启动或没开，现在谁也不能留言"} if shut else {}
+        return {"comments login": "已设置登录后才能评论，但访客登录未启用，目前所有人都无法评论"} if shut else {}
 
     def sweep(self, db):
         host = self.kit.host

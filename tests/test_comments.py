@@ -70,7 +70,7 @@ def test_paging_with_same_time(bench):
     assert len(seen) == len(set(seen)) == 8
 
 
-@pytest.mark.parametrize("more,why", [({"website": "x"}, "填了隐藏字段"), ({"token": "1.bad"}, "表单签名不对"), ({"text": "http://a.b http://c.d http://e.f"}, "3 个链接")])
+@pytest.mark.parametrize("more,why", [({"website": "x"}, "填了隐藏字段"), ({"token": "1.bad"}, "表单签名错误"), ({"text": "http://a.b http://c.d http://e.f"}, "3 个链接")])
 def test_spam_is_not_revealed(bench, more, why):
     made = bench.say(**more).json()
     assert made["state"] == "pending"

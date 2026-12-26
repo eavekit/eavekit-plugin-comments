@@ -14,12 +14,12 @@ class People:
     def who(self, db, request):
         got = self.all.get(request.headers.get("x-who"))
         if got and got.blocked:
-            raise Refuse("停用了", 403)
+            raise Refuse("已停用", 403)
         return got
 
     def must(self, db, request):
         if not (got := self.who(db, request)):
-            raise Refuse("先登录", 401)
+            raise Refuse("请先登录", 401)
         return got
 
     def hold(self, db, pid):
