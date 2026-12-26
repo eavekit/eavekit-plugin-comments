@@ -28,7 +28,7 @@ class Strict(BaseModel):
     def fits(cls, value):
         """数据库存不下的字符，在这里就拦住。"""
         if isinstance(value, str) and ("\0" in value or any("\ud800" <= c <= "\udfff" for c in value)):
-            raise HTTPException(422, "有存不下的字符")
+            raise HTTPException(422, "内容包含无法保存的字符")
         return value
 
 
@@ -92,7 +92,7 @@ def build(kit) -> APIRouter:
 
     def from_site(request: Request) -> None:
         if request.headers.get("origin") not in [x.strip() for x in get("sites").split(",") if x.strip()]:
-            raise HTTPException(403, "只能从网站上发评论")
+            raise HTTPException(403, "只能在网站上发表评论")
 
     def visitor(request: Request) -> str:
         return kit.service("vault").tag("ip", host.client_ip(request))
@@ -106,7 +106,7 @@ def build(kit) -> APIRouter:
         """写之前占住他的账号，正在注销的就不写了。"""
         if not it.hold(db, who.id):
             db.rollback()
-            raise HTTPException(401, "先登录")
+            raise HTTPException(401, "请先登录")
 
     Db = Annotated[Session, host.db()]
     Me = Annotated[Any, host.user("comments:manage")]
@@ -115,7 +115,7 @@ def build(kit) -> APIRouter:
     def path_of(raw: str) -> str:
         path = service.clean_path(raw)
         if not path:
-            raise HTTPException(422, "地址不对")
+            raise HTTPException(422, "地址错误")
         return path
 
     # ---------- 网站用 ----------
@@ -154,11 +154,11 @@ def build(kit) -> APIRouter:
         if not hit(tag, "per_visitor"):
             safety.strike(db, tag, "评论太频繁")
             db.commit()  # 抛错会回滚，先把这一次记下来
-            raise HTTPException(429, "说得太快了，过几分钟再来")
+            raise HTTPException(429, "评论过于频繁，请几分钟后重试")
         if not hit("all", "per_site"):
-            raise HTTPException(429, "评论的人太多了，过几分钟再来")
+            raise HTTPException(429, "当前评论人数较多，请几分钟后重试")
 
-    @api.post("/v1/comments", status_code=201, dependencies=[public("访客写评论，靠限频、封禁和先审后发挡住捣乱的。开了访客登录就要先登录"), Depends(from_site)])
+    @api.post("/v1/comments", status_code=201, dependencies=[public("访客写评论，靠限频、封禁和先审后发挡住捣乱的。开了访客登录就要请先登录"), Depends(from_site)])
     def submit(body: NewComment, request: Request, db: Db, tag: Tag):
         """发表评论"""
         safety, vault, path = kit.service("safety"), kit.service("vault"), path_of(body.path)
@@ -168,22 +168,22 @@ def build(kit) -> APIRouter:
             raise HTTPException(403, "暂时不能评论")
         it = visitors()
         if not it and get("login"):  # 宁可先不收，也不退回成谁都能写
-            raise HTTPException(503, "现在登录不了，先不能留言，过一阵再来")
+            raise HTTPException(503, "登录暂不可用，无法评论，请稍后重试")
         who = it.must(db, request) if it else None
         nick = who.name if who else body.nick
         if not nick:
-            raise HTTPException(422, "写个昵称吧")
+            raise HTTPException(422, "请填写昵称")
         if flat(nick) in {flat(n) for n in [get("owner"), *get("reserved").split(",")]}:
-            raise HTTPException(422, "这个昵称是站长的，换一个吧")
+            raise HTTPException(422, "此昵称已保留，请换一个")
         slow(db, tag)
         parent = None
         if body.parent:
             parent = db.get(Comment, body.parent)
             if not parent or parent.path != path or not service.is_visible(db, parent):
-                raise HTTPException(422, "要回复的评论不见了")
+                raise HTTPException(422, "要回复的评论不存在")
         age = service.form_age(vault, path, body.token, int(time.time()))
         if age is not None and age > 86_400:
-            raise HTTPException(409, "页面开得太久了，刷新后再发")
+            raise HTTPException(409, "页面已过期，请刷新后重试")
         why = service.judge(db, text=body.text, nick=nick, trap=body.website, age=age, min_stay=get("min_stay"), ip_tag=tag)
         said = dict(path=path, parent=parent, text=body.text, ip_tag=tag, reasons=why, trust=host.setting("comments") == "trust")
         if who:
@@ -211,12 +211,12 @@ def build(kit) -> APIRouter:
         """改自己的评论，重新审过才公开"""
         it = visitors()
         if off() or not it:
-            raise HTTPException(403, "评论已关闭" if off() else "没有开访客登录，不能改")
+            raise HTTPException(403, "评论已关闭" if off() else "未启用访客登录，无法编辑")
         if kit.service("safety").banned(db, tag):
             raise HTTPException(403, "暂时不能评论")
         who, row = it.must(db, request), db.get(Comment, cid)
         if not row or row.visitor_id != who.id or row.state == "deleted":
-            raise HTTPException(404, "没找到这条评论")
+            raise HTTPException(404, "评论不存在")
         if row.text == body.text:
             return {"id": row.id, "state": "public" if row.state == "public" else "pending", "item": item(db, row, it, who)}
         slow(db, tag)
@@ -235,10 +235,10 @@ def build(kit) -> APIRouter:
         """撤回自己的评论"""
         row, it = db.get(Comment, cid), visitors()
         if not row or row.state == "deleted":
-            raise HTTPException(404, "没找到这条评论")
+            raise HTTPException(404, "评论不存在")
         who = it.who(db, request) if it and row.visitor_id else None
         if not (who and who.id == row.visitor_id) and not (row.key_hash and row.key_hash == digest(body.key)):
-            raise HTTPException(404, "没找到这条评论")
+            raise HTTPException(404, "评论不存在")
         service.move(row, "deleted")
         notice.settle(db, row)
         row.mail = row.mail_tag = ""
@@ -259,7 +259,7 @@ def build(kit) -> APIRouter:
     def stop(cid: Cid, sign: str, db: Db):
         """退订。没登录写的，留的邮箱也删掉"""
         if not (done := notice.unsubscribe(db, cid, sign)):
-            return page("链接不对，从邮件里重新打开试试", 404)
+            return page("链接无效，请从邮件中重新打开", 404)
         db.commit()
         return page(done)
 
@@ -285,7 +285,7 @@ def build(kit) -> APIRouter:
     def pick(db: Session, cid: Cid) -> Comment:
         row = db.get(Comment, cid)
         if not row:
-            raise HTTPException(404, "没找到这条评论")
+            raise HTTPException(404, "评论不存在")
         return row
 
     @api.get("/admin/comments")
@@ -363,7 +363,7 @@ def build(kit) -> APIRouter:
         """封禁这条评论的来源"""
         row = pick(db, cid)
         if not row.ip_tag:
-            raise HTTPException(409, "这条评论的来源记录已经过期")
+            raise HTTPException(409, "此评论的来源记录已过期")
         done = kit.service("safety").ban(db, row.ip_tag, "手动封禁", me)
         db.commit()
         return done

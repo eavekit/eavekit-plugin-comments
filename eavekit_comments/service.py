@@ -129,7 +129,7 @@ def judge(db: Session, *, text: str, nick: str, trap: str, age: int | None, min_
     if trap:
         why.append("填了隐藏字段")
     if age is None:
-        why.append("表单签名不对")
+        why.append("表单签名错误")
     elif age < min_stay:
         why.append(f"停留 {max(age, 0)} 秒")
     if (links := link_count(text) + link_count(nick)) >= 3:
@@ -195,17 +195,17 @@ def answer(db: Session, to: Comment, text: str, owner_name: str) -> Comment:
 
 def pin(db: Session, c: Comment, on: bool) -> None:
     if on and (c.root_id or c.state != "public"):
-        raise Refuse("只能置顶已公开的楼主", 409)
+        raise Refuse("只能置顶已公开的主评论", 409)
     others = select(func.count()).select_from(Comment).where(Comment.path == c.path, Comment.pinned, Comment.state == "public", Comment.id != c.id)
     if on and db.scalar(others) >= PINS:
-        raise Refuse(f"一篇文章最多置顶 {PINS} 条，先取消一条", 409)
+        raise Refuse(f"一篇文章最多置顶 {PINS} 条，请先取消一条置顶", 409)
     c.pinned = on
 
 
 def edit(c: Comment, text: str) -> None:
     """只改站长自己写的，访客的话不能替他改。"""
     if not c.owner:
-        raise Refuse("只能改自己写的", 409)
+        raise Refuse("只能编辑自己的评论", 409)
     c.text, c.html, c.updated = text, render(text), now_ms()
 
 
