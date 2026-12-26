@@ -1,6 +1,7 @@
 """开了访客登录以后。没装、没开时和以前一样，别的测试管着。"""
 import pytest
 from conftest import Bench
+from eavekit.sql import is_mysql
 from sqlalchemy import inspect, select, text
 from test_notice import Post
 from visitors import Visitors
@@ -179,8 +180,10 @@ def test_old_table_gets_the_new_columns(site):
     it = Bench(site)
     cid = it.say("升级前的").json()["id"]
     with site.session() as db:
-        done = "DELETE FROM plugin_migrations WHERE key = 'comments:visitor_index'"
-        for sql in (done, "DROP INDEX ix_comments_visitor", "ALTER TABLE comments DROP COLUMN visitor_id", "ALTER TABLE comments DROP COLUMN edited"):
+        key = site.eng.dialect.identifier_preparer.quote_identifier("key")
+        done = f"DELETE FROM plugin_migrations WHERE {key} = 'comments:visitor_index'"
+        drop = "DROP INDEX ix_comments_visitor" + (" ON comments" if is_mysql(db) else "")
+        for sql in (done, drop, "ALTER TABLE comments DROP COLUMN visitor_id", "ALTER TABLE comments DROP COLUMN edited"):
             db.execute(text(sql))
         db.commit()
     it.kit.prepare()

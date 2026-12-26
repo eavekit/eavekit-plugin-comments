@@ -1,8 +1,7 @@
 """评论：访客写，站长审核。装了访客登录就要先登录。声明和接线放这里。"""
 
 from eavekit import Migration, Permission, Plugin, Setting, Task
-from sqlalchemy import func, select
-from sqlalchemy import text as sql
+from sqlalchemy import func, inspect, select
 
 from . import service
 from .api import build
@@ -10,11 +9,17 @@ from .notice import Notice
 from .store import Base, Comment
 
 
+def visitor_index(db):
+    """没有才建。"""
+    if "ix_comments_visitor" not in {i["name"] for i in inspect(db.connection()).get_indexes("comments")}:
+        next(i for i in Comment.__table__.indexes if i.name == "ix_comments_visitor").create(db.connection())
+
+
 class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.3.4"
+    version = "0.3.5"
     project = "eavekit/eavekit-plugin-comments"
     tags = ("网站", "访客")
     depends = ("eavekit/eavekit-plugin-safety >=0.1,<0.2",)
@@ -41,7 +46,7 @@ class Comments(Plugin):
         Setting("comments_tag_days", "IP 指纹留几天", 30, "0 到 3650", least=0, most=3650),
     )
     # 框架会给老表补列，索引要自己补
-    migrations = (Migration("visitor_index", lambda db: db.execute(sql("CREATE INDEX IF NOT EXISTS ix_comments_visitor ON comments (visitor_id)"))),)
+    migrations = (Migration("visitor_index", visitor_index),)
     tasks = (Task("清理评论", "sweep", 1440), Task("处理注销的人的留言", "catch_up", 10))
     slots = {"menu.badge": "waiting", "monitor.checks": "troubles"}
     on = {"visitor.purged": "farewell"}

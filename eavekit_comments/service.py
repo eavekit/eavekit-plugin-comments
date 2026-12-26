@@ -229,6 +229,6 @@ def sweep(db: Session, trash_days: int, ip_tag_days: int) -> None:
     db.execute(update(Comment).where(Comment.parent_id.in_(gone)).values(parent_id=None))  # SQLite 默认不管外键，自己来
     db.execute(delete(Comment).where(or_(Comment.root_id.in_(gone), Comment.id.in_(gone))))
     db.execute(update(Comment).where(Comment.ip_tag != "", Comment.created < now - ip_tag_days * day).values(ip_tag=""))
-    busy = select(func.coalesce(Comment.root_id, Comment.id)).where(Comment.created > now - 365 * day)
-    quiet = update(Comment).where(Comment.mail != "", func.coalesce(Comment.root_id, Comment.id).not_in(busy)).values(mail="", mail_tag="")
+    busy = select(func.coalesce(Comment.root_id, Comment.id).label("id")).where(Comment.created > now - 365 * day).distinct().subquery()
+    quiet = update(Comment).where(Comment.mail != "", func.coalesce(Comment.root_id, Comment.id).not_in(select(busy.c.id))).values(mail="", mail_tag="")
     db.execute(quiet, execution_options={"synchronize_session": False})

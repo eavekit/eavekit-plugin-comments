@@ -35,7 +35,7 @@ kit = Kit(Site(), [Comments()])
 
 “待审评论”也能放在侧边栏、首页、顶栏和弹窗。最后放哪，站点里可以调。
 
-要协议 0.1，SQLite 或 PostgreSQL 都行，不用参数。
+要协议 0.1，SQLite、PostgreSQL、MySQL、MariaDB 都行，不用参数。
 
 只想暂停，把 `comments` 改成 `off`，不用重启。改成 `trust` 是放宽，建议站点在改之前重新验证身份。
 
@@ -127,6 +127,12 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 不再要了，先备份，再删 `comments` 表。操作记录里没有正文和邮箱。
 
 ## 升级记录
+
+### 0.3.5
+
+MySQL、MariaDB 也能用了，以前会在清理和删留言时出错。别的没有变。
+
+要框架 0.1.25。没有升级步骤，能直接退回 0.3.4。
 
 ### 0.3.4
 
