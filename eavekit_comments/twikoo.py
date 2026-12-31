@@ -168,7 +168,7 @@ def bring(db: Session, vault, rows: list[dict], *, moved: dict[str, str] | None 
     """放进数据库但不提交，由调用方决定留下还是丢掉，所以试导和正式导走的是同一段代码。"""
     moved = {clean_path(a): clean_path(b) for a, b in (moved or {}).items()}
     if None in moved or None in moved.values():
-        raise ValueError("搬家的地址写得不对，要像 /旧地址/=/新地址/")
+        raise ValueError("地址替换规则格式错误，应为 /旧地址/=/新地址/")
     report, done = Report(total=len(rows)), {c.legacy_id: c for c in db.scalars(select(Comment).where(Comment.legacy_id.is_not(None)))}
     report.known = len({_id(r["_id"]) for r in rows} & set(done))
     waiting = sorted((r for r in rows if _id(r["_id"]) not in done), key=lambda r: _time(r.get("created")) or 0)

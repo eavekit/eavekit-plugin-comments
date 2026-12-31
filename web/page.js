@@ -4,8 +4,8 @@ import { commentsPlugin, createComments } from './index.js'
 import { ago, inZone, page } from './parts.js'
 
 const TABS = [['pending', '待审核'], ['public', '已公开'], ['spam', '垃圾评论'], ['deleted', '已删除']]
-const DONE = { public: '已公开', spam: '已标为垃圾', pending: '已隐藏', deleted: '已删除，几天内可恢复', restore: '已恢复' }
-const NONE = { pending: '没有待审核的评论', public: '暂无已公开的评论', spam: '没有垃圾评论', deleted: '没有已删除的评论' }
+const DONE = { public: '已公开', spam: '已标为垃圾', pending: '已撤回审核', deleted: '已删除，几天内可恢复', restore: '已恢复' }
+const NONE = { pending: '暂无待审核的评论', public: '暂无已公开的评论', spam: '暂无垃圾评论', deleted: '暂无已删除的评论' }
 
 export const createPage = host => {
   inZone(host)
@@ -27,14 +27,19 @@ export const createPage = host => {
   ])
   const acts = (k, x) => {
     const to = (text, state) => k.act(text, move(k, x, state)), reply = k.button('回复', () => { c.replying = x.id })
-    const ours = x.who && host.can('visitor:manage')
-    return [
-      ...{ pending: [k.main('通过', move(k, x, 'public')), reply, to('标为垃圾', 'spam')], public: [reply, to('隐藏', 'pending')], spam: [to('不是垃圾', 'public')], deleted: [to('恢复', 'restore')] }[x.state],
+    const ours = x.who && host.can('visitor:manage'), open = k.s.more === x.id
+    const less = [
+      ...{ pending: [to('标为垃圾', 'spam')], public: [to('撤回审核', 'pending')] }[x.state] || [],
       x.state === 'public' && !x.parent && k.act(x.pinned ? '取消置顶' : '置顶', async () => { await store.pin(x.id, !x.pinned) }),
       ours && !x.who.blocked && k.act(x.who.trusted ? '取消免审核' : '设为免审核', person(k, x, { trusted: !x.who.trusted }, x.who.trusted ? `已取消 ${x.nick} 的免审核` : `${x.nick} 的评论将直接公开`)),
-      ours && (x.who.blocked ? k.act('恢复账号', person(k, x, { blocked: false }, `已恢复 ${x.nick} 的账号`)) : k.sure(`block ${x.id}`, '停用账号', '停用后，此账号无法评论', '停用', person(k, x, { blocked: true }, `已停用 ${x.nick} 的账号`))),
-      !x.owner && x.state !== 'deleted' && k.sure(`ban ${x.id}`, '封禁来源', '同一网络的访客将无法评论，此评论也会删除', '封禁', async () => { if (await store.ban(x.id)) k.say(`已封禁 ${x.nick} 的来源`) }),
-      x.state !== 'deleted' && to('删除', 'deleted')
+      ours && (x.who.blocked ? k.act('启用账号', person(k, x, { blocked: false }, `已启用 ${x.nick} 的账号`)) : k.sure(`block ${x.id}`, '停用账号', '停用后，此账号无法评论', '停用', person(k, x, { blocked: true }, `已停用 ${x.nick} 的账号`))),
+      !x.owner && x.state !== 'deleted' && k.sure(`ban ${x.id}`, '封禁来源', '同一网络的访客将无法评论，此评论也会删除', '封禁', async () => { if (await store.ban(x.id)) k.say(`已封禁 ${x.nick} 的来源`) })
+    ].filter(Boolean)
+    return [
+      ...{ pending: [k.main('通过', move(k, x, 'public')), reply], public: [reply], spam: [to('不是垃圾', 'public')], deleted: [to('恢复', 'restore')] }[x.state],
+      x.state !== 'deleted' && to('删除', 'deleted'),
+      less.length > 0 && k.button(open ? '收起' : '更多', () => { k.s.more = open ? 0 : x.id }, { 'aria-expanded': open, 'aria-label': `${open ? '收起' : '更多'}，${x.nick}的评论` }),
+      ...open ? less : []
     ]
   }
   const card = (k, x) => h('li', { key: x.id }, [
@@ -46,13 +51,13 @@ export const createPage = host => {
     c.replying === x.id ? answer(k, x) : h('div', { class: 'acts' }, acts(k, x))
   ])
   return page('comments', '评论', {
-    load: () => store.load(), fresh: true, leave: () => clearTimeout(timer),
+    state: { more: 0 }, load: () => store.load(), fresh: true, leave: () => clearTimeout(timer),
     view: k => {
       const items = store.items()
       return [
         k.tabs(c.tab, TABS.map(([key, name]) => [key, `${name} ${store.total(key)}`]), tab => { store.pick(tab); chosen.clear(); k.soon(() => store.load()) }),
         h('input', { type: 'search', maxlength: 100, placeholder: '搜索昵称、正文、文章或完整邮箱', 'aria-label': '搜索评论', value: c.words, onInput: seek(k) }),
-        chosen.size > 0 && h('div', { class: 'acts many' }, [h('span', `已选 ${chosen.size} 条`), c.tab !== 'public' && k.act('公开', all(k, 'public')), c.tab !== 'spam' && k.act('标为垃圾', all(k, 'spam')), c.tab !== 'deleted' && k.act('删除', all(k, 'deleted')), k.button('取消选择', () => chosen.clear())]),
+        chosen.size > 0 && h('div', { class: 'acts many' }, [h('span', `已选 ${chosen.size} 条`), c.tab !== 'public' && k.act('通过', all(k, 'public')), c.tab !== 'spam' && k.act('标为垃圾', all(k, 'spam')), c.tab !== 'deleted' && k.act('删除', all(k, 'deleted')), k.button('取消选择', () => chosen.clear())]),
         items && (items.length ? h('ul', items.map(x => card(k, x))) : k.none(c.words ? '未找到匹配的评论' : NONE[c.tab])),
         items && c.box.next && k.act('加载更多', () => store.load(true))
       ]
@@ -67,13 +72,13 @@ export const createPending = host => page('comments', '待审核评论', {
   view: k => {
     const { n } = k.s, go = () => { k.shut(); host.go('/comments') }
     if (k.strip) return n > 0 && (host.go ? k.button(`待审核 ${n}`, go) : `待审核 ${n}`)
-    return n ? [h('p', `${n} 条评论待审核`), host.go && h('div', { class: 'acts' }, k.button('去审核', go))] : k.none('没有待审核的评论')
+    return n ? [h('p', `${n} 条评论待审核`), host.go && h('div', { class: 'acts' }, k.button('查看全部', go))] : k.none('暂无待审核的评论')
   }
 })
 
 export default host => commentsPlugin({
   blocks: [
-    { id: 'all', path: '/comments', title: '评论', component: createPage(host), fits: ['page'] },
+    { id: 'all', path: '/comments', title: '评论', perm: 'comments:manage', component: createPage(host), fits: ['page'] },
     { id: 'pending', title: '待审核评论', component: createPending(host), fits: ['side', 'home', 'top', 'dialog'], at: ['side'], perm: 'comments:manage', order: 40 }
   ]
 })

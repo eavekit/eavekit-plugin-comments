@@ -92,15 +92,15 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 | `comments` | 评论开关 | `review` | `off` 关闭；`review` 全部审核后公开；`trust` 曾通过审核的访客免审核。其他值视为关闭。设为免审核的访客，在 `review` 和 `trust` 下都直接公开 |
 | `comments_login` | 登录后才能评论 | 关 | 启用访客登录时一并启用。启用后如果访客登录不可用，所有人都无法评论 |
 | `comments_sites` | 网站地址 | 空 | 只接收来自这些网站的评论，多个用逗号分隔；第一个用于生成文章链接 |
-| `comments_page` | 审核页的地址 | 空 | 用于新评论通知 |
-| `comments_api` | 接口的公开地址 | 空 | 用于生成退订链接，末尾不带斜杠 |
-| `comments_owner` | 站长回复时的名字 | 站长 | 访客不能使用此昵称，更改大小写或添加空格也不行 |
+| `comments_page` | 审核页地址 | 空 | 用于新评论通知 |
+| `comments_api` | 公开接口地址 | 空 | 用于生成退订链接，末尾不带斜杠 |
+| `comments_owner` | 站长回复名称 | 站长 | 访客不能使用此昵称，更改大小写或添加空格也不行 |
 | `comments_reserved` | 保留昵称 | 空 | 多个用逗号分隔 |
 | `comments_page_size` | 每页评论数 | 20 | 1 到 100 |
-| `comments_min_stay` | 最短停留秒数 | 3 | 打开页面后在此时间内提交的评论视为垃圾评论，0 到 600 |
+| `comments_min_stay` | 最短停留时间 | 3 | 单位为秒，打开页面后在此时间内提交的评论视为垃圾评论，0 到 600 |
 | `comments_per_visitor` | 单个访客评论上限 | 5 | 在限频周期内的数量，0 到 1000 |
 | `comments_per_site` | 全站评论上限 | 30 | 在限频周期内的数量，0 到 10000 |
-| `comments_window` | 限频周期（秒） | 600 | 1 到 2592000，最长 30 天 |
+| `comments_window` | 限频周期 | 600 | 单位为秒，1 到 2592000，最长 30 天 |
 | `comments_trash_days` | 已删除评论保留天数 | 7 | 0 到 3650 |
 | `comments_tag_days` | IP 指纹保留天数 | 30 | 0 到 3650 |
 
@@ -143,7 +143,7 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 
 ## 升级记录
 
-### 0.3.6
+### 0.3.7
 
 各版本的更新内容、升级方法和能否回退，见 [CHANGELOG.md](CHANGELOG.md)。
 

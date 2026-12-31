@@ -19,7 +19,7 @@ class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.3.6"
+    version = "0.3.7"
     project = "eavekit/eavekit-plugin-comments"
     tags = ("网站", "访客")
     depends = ("eavekit/eavekit-plugin-safety >=0.1,<0.2",)
@@ -33,21 +33,21 @@ class Comments(Plugin):
         Setting("comments", "评论开关", "review", "off 关闭；review 全部审核后公开；trust 曾通过审核的访客免审核。其他值视为关闭"),
         Setting("comments_login", "登录后才能评论", False, "启用访客登录时一并启用。启用后如果访客登录不可用，所有人都无法评论，不会自动改为免登录评论", careful=True),
         Setting("comments_sites", "网站地址", "", "只接收来自这些网站的评论，多个用逗号分隔；第一个用于生成文章链接", careful=True),
-        Setting("comments_page", "审核页的地址", "", "用于新评论通知"),
-        Setting("comments_api", "接口的公开地址", "", "退订链接用，比如 https://admin.example.com，末尾不带斜杠", careful=True),
-        Setting("comments_owner", "站长回复时的名字", "站长", "访客不能使用此昵称"),
-        Setting("comments_reserved", "保留昵称", "", "逗号隔开"),
+        Setting("comments_page", "审核页地址", "", "用于新评论通知"),
+        Setting("comments_api", "公开接口地址", "", "用于生成退订链接，例如 https://admin.example.com，末尾不带斜杠", careful=True),
+        Setting("comments_owner", "站长回复名称", "站长", "访客不能使用此昵称"),
+        Setting("comments_reserved", "保留昵称", "", "多个用逗号分隔"),
         Setting("comments_page_size", "每页评论数", 20, "1 到 100", least=1, most=100),
-        Setting("comments_min_stay", "最短停留秒数", 3, "打开页面后在此时间内提交的评论视为垃圾评论，0 到 600", least=0, most=600),
+        Setting("comments_min_stay", "最短停留时间", 3, "打开页面后在此时间内提交的评论视为垃圾评论，0 到 600", unit="秒", least=0, most=600),
         Setting("comments_per_visitor", "单个访客评论上限", 5, "在“限频周期”内，0 到 1000", least=0, most=1000),
         Setting("comments_per_site", "全站评论上限", 30, "在“限频周期”内，0 到 10000", least=0, most=10_000),
-        Setting("comments_window", "限频周期（秒）", 600, "1 到 2592000，也就是 30 天", least=1, most=2_592_000),
-        Setting("comments_trash_days", "已删除评论保留天数", 7, "0 到 3650", least=0, most=3650),
-        Setting("comments_tag_days", "IP 指纹保留天数", 30, "0 到 3650", least=0, most=3650),
+        Setting("comments_window", "限频周期", 600, "1 到 2592000（30 天）", unit="秒", least=1, most=2_592_000),
+        Setting("comments_trash_days", "已删除评论保留天数", 7, "0 到 3650", unit="天", least=0, most=3650),
+        Setting("comments_tag_days", "IP 指纹保留天数", 30, "0 到 3650", unit="天", least=0, most=3650),
     )
     # 框架会给老表补列，索引要自己补
     migrations = (Migration("visitor_index", visitor_index),)
-    tasks = (Task("清理评论", "sweep", 1440), Task("处理注销的人的留言", "catch_up", 10))
+    tasks = (Task("清理评论", "sweep", 1440), Task("处理已注销访客的评论", "catch_up", 10))
     slots = {"menu.badge": "waiting", "monitor.checks": "troubles"}
     on = {"visitor.purged": "farewell"}
 

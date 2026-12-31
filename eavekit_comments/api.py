@@ -152,7 +152,7 @@ def build(kit) -> APIRouter:
         """限频。撞线的记一次可疑。"""
         safety = kit.service("safety")
         if not hit(tag, "per_visitor"):
-            safety.strike(db, tag, "评论太频繁")
+            safety.strike(db, tag, "评论过于频繁")
             db.commit()  # 抛错会回滚，先把这一次记下来
             raise HTTPException(429, "评论过于频繁，请几分钟后重试")
         if not hit("all", "per_site"):
@@ -226,7 +226,7 @@ def build(kit) -> APIRouter:
         service.redo(row, body.text, why or (row.reasons if spam else []))  # 判成垃圾的，改一改也不会自己出来
         notice.settle(db, row)
         host.audit(db, None, "comment.edited", row.id, row.state)
-        notice.arrived(db, row, "改了")
+        notice.arrived(db, row, "编辑了评论")
         db.commit()
         return {"id": row.id, "state": "pending", "item": item(db, row, it, who)}
 

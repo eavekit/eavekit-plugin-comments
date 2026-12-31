@@ -27,4 +27,4 @@ def import_twikoo(args, kit) -> None:
             db.commit()
             print(f"\n导入了 {got.new} 条。导出文件里有访客的邮箱和 IP，用完请删掉")
         elif got.new:
-            print("\n这次只是试导，什么都没写。看过没问题再加 --go")
+            print("\n本次为预览，未写入任何数据。确认无误后请加上 --go")
