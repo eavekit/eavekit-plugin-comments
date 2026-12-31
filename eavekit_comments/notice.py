@@ -88,7 +88,7 @@ class Notice:
         row = db.get(Comment, cid)
         if row and row.visitor_id and (visitors := self.kit.service("visitor")):
             visitors.mute(db, row.visitor_id)
-            return "已退订，以后有人回复不再发信"
+            return "已退订，之后有人回复时不再发送邮件"
         if row and row.mail_tag:
             db.execute(update(Comment).where(Comment.mail_tag == row.mail_tag).values(mail="", mail_tag=""))
-        return "已退订，你留的邮箱也删掉了"
+        return "已退订，你填写的邮箱已删除"

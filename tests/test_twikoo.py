@@ -106,5 +106,5 @@ def test_command_lists_before_it_writes(bench, tmp_path, capsys):
         args.run(args)
         return capsys.readouterr().out
 
-    assert "试导" in run() and bench.read()["count"] == 0
+    assert "本次为预览" in run() and bench.read()["count"] == 0
     assert "导入了 1 条" in run("--go") and bench.read()["count"] == 1
