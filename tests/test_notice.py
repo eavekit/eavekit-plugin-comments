@@ -5,6 +5,9 @@ import pytest
 from conftest import Bench
 from eavekit import Plugin
 
+from eavekit_comments import service
+from eavekit_comments.store import Comment
+
 
 class Post(Plugin):
     name, protocol, provides = "post", "0.1", ("mail",)
@@ -90,3 +93,25 @@ def test_undo_works_after_the_address_is_gone(bench, post):
     bench.host.stored["comments_api"] = ""
     bench.set(b, "deleted")
     assert not post.box
+
+
+def test_in_english(bench, post):
+    """看评论和审核的人各用自己的语言，库里存的还是中文。写给访客的信把两种语言都交给邮件插件。"""
+    bench.host.languages = ("zh-CN", "en")
+    en = {"accept-language": "en"}
+    a, b = replied(bench)
+    assert post.box[f"reply {b}"]["subject"].to("en") == "小乙 replied to your comment"
+    page = bench.site.get(post.box[f"reply {b}"]["stop"].removeprefix("https://admin.example.com"), headers=en).text
+    assert '<html lang="en">' in page and "<button>Unsubscribe</button>" in page
+    c = bench.say("垃圾", website="x").json()["id"]
+    why = lambda **more: next(x for x in bench.admin.get("/admin/comments?state=spam", **more).json()["items"] if x["id"] == c)["reasons"]
+    assert (why(headers=en), why()) == (["Filled in a hidden field"], ["填了隐藏字段"])
+    with bench.make() as db:
+        db.get(Comment, c).said = None  # 以前存的
+        db.get(Comment, a).visitor_id = "gone"
+        db.flush()
+        service.farewell(db, "gone", "delete")
+        db.commit()
+    assert why(headers=en) == ["填了隐藏字段"]
+    top = lambda **more: bench.site.get("/v1/comments", params={"path": "/posts/a/"}, **more).json()["items"][0]
+    assert [(x["nick"], x["html"]) for x in (top(headers=en), top())] == [("Deleted user", "<p>(Deleted)</p>"), ("已注销", "<p>（已删除）</p>")]

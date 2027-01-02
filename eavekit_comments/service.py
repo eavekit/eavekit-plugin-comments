@@ -1,15 +1,17 @@
 import hmac
+import json
 import re
 
-from eavekit import Refuse
+from eavekit import Refuse, i18n
 from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from .ids import digest, new_key, now_ms
 from .store import Comment
 from .text import clean_link, link_count, render
+from .words import T, again, told
 
-GONE = "已注销"
+GONE, EMPTY = "已注销", render("（已删除）")  # i18n: 存进库里的，显示时再换
 PINS = 3  # 一篇文章最多置顶几条
 PATH = re.compile(r"/(?:[\w\-.%~\u4e00-\u9fff]+/)*")
 
@@ -43,8 +45,28 @@ def mail_of(vault, c: Comment) -> str:
         return ""
 
 
+def nick_of(c: Comment) -> str:
+    return i18n.local(T("gone")) if c.nick == GONE else c.nick
+
+
+def reasons(c: Comment) -> list[str]:
+    """判成垃圾的理由，带着各种语言。以前存的只有中文。"""
+    said = json.loads(c.said or "{}")
+    return [again(x, said.get(x)) for x in c.reasons]
+
+
+def why(c: Comment) -> list[str]:
+    return i18n.local(reasons(c))
+
+
+def kept(reasons: list[str]) -> dict:
+    """存进库里的两列：中文，和别的语言。"""
+    return {"reasons": [str(x) for x in reasons], "said": json.dumps({x: told(x) for x in reasons}, ensure_ascii=False) if reasons else None}
+
+
 def public(c: Comment, replies: list | None = None) -> dict:
-    out = {"id": c.id, "nick": c.nick, "avatar": c.avatar, "link": c.link, "html": c.html, "time": c.created, "owner": c.owner, "parent": c.parent_id, "pinned": c.pinned}
+    html = render(i18n.local(T("removed"))) if c.html == EMPTY and not c.text else c.html
+    out = {"id": c.id, "nick": nick_of(c), "avatar": c.avatar, "link": c.link, "html": html, "time": c.created, "owner": c.owner, "parent": c.parent_id, "pinned": c.pinned}
     return out if replies is None else {**out, "replies": replies}
 
 
@@ -127,16 +149,16 @@ def judge(db: Session, *, text: str, nick: str, trap: str, age: int | None, min_
     """返回像垃圾评论的理由，空列表表示没问题。"""
     why = []
     if trap:
-        why.append("填了隐藏字段")
+        why.append(T("why.trap"))
     if age is None:
-        why.append("表单签名错误")
+        why.append(T("why.sign"))
     elif age < min_stay:
-        why.append(f"停留 {max(age, 0)} 秒")
+        why.append(T("why.fast", n=max(age, 0)))
     if (links := link_count(text) + link_count(nick)) >= 3:
-        why.append(f"{links} 个链接")
+        why.append(T("why.links", n=links))
     same = select(Comment.id).where(Comment.text == text, Comment.created > now_ms() - 86_400_000, ~Comment.owner, Comment.id != but)
     if db.scalar(same.where(or_(Comment.ip_tag == ip_tag, func.length(Comment.text) > 20)).limit(1)):
-        why.append("重复内容")
+        why.append(T("why.same"))
     return why
 
 
@@ -159,7 +181,7 @@ def create_as(db: Session, vault, who, *, path: str, parent: Comment | None, tex
 def add(db: Session, key: str, *, path: str, parent: Comment | None, text: str, reasons: list[str], direct: bool, **more) -> Comment:
     row = Comment(
         path=path, parent_id=parent.id if parent else None, root_id=(parent.root_id or parent.id) if parent else None,
-        text=text, html=render(text), state="spam" if reasons else "public" if direct else "pending", reasons=reasons, key_hash=digest(key) if key else "", **more)
+        text=text, html=render(text), state="spam" if reasons else "public" if direct else "pending", key_hash=digest(key) if key else "", **kept(reasons), **more)
     db.add(row)
     db.flush()
     return row
@@ -167,7 +189,8 @@ def add(db: Session, key: str, *, path: str, parent: Comment | None, text: str, 
 
 def redo(c: Comment, text: str, reasons: list[str]) -> None:
     """访客改自己的一条，改过的都要重新审，免审的人也一样。"""
-    c.text, c.html, c.edited, c.updated, c.reasons = text, render(text), True, now_ms(), reasons
+    c.text, c.html, c.edited, c.updated = text, render(text), True, now_ms()
+    c.reasons, c.said = kept(reasons).values()
     c.state, c.pinned = "spam" if reasons else "pending", False
 
 
@@ -182,7 +205,7 @@ def farewell(db: Session, pid: str, how: str) -> None:
     lonely = select(Comment.id).where(Comment.visitor_id == pid, ~exists().where(or_(child.parent_id == Comment.id, child.root_id == Comment.id)))
     while ids := list(db.scalars(lonely.limit(500))):  # 自己回自己的，从最里面一层层往外删
         db.execute(delete(Comment).where(Comment.id.in_(ids)), execution_options=quick)
-    empty = dict(text="", html=render("（已删除）"), reasons=[], edited=False)
+    empty = dict(text="", html=EMPTY, reasons=[], said=None, edited=False)
     db.execute(update(Comment).where(Comment.visitor_id == pid).values(**blank, **empty), execution_options=quick)
 
 
@@ -195,17 +218,17 @@ def answer(db: Session, to: Comment, text: str, owner_name: str) -> Comment:
 
 def pin(db: Session, c: Comment, on: bool) -> None:
     if on and (c.root_id or c.state != "public"):
-        raise Refuse("只能置顶已公开的主评论", 409)
+        raise Refuse(T("pin.only"), 409)
     others = select(func.count()).select_from(Comment).where(Comment.path == c.path, Comment.pinned, Comment.state == "public", Comment.id != c.id)
     if on and db.scalar(others) >= PINS:
-        raise Refuse(f"一篇文章最多置顶 {PINS} 条，请先取消一条置顶", 409)
+        raise Refuse(T("pin.most", n=PINS), 409)
     c.pinned = on
 
 
 def edit(c: Comment, text: str) -> None:
     """只改站长自己写的，访客的话不能替他改。"""
     if not c.owner:
-        raise Refuse("只能编辑自己的评论", 409)
+        raise Refuse(T("edit.own"), 409)
     c.text, c.html, c.updated = text, render(text), now_ms()
 
 
