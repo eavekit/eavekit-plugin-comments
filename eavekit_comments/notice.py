@@ -6,6 +6,7 @@ from sqlalchemy.orm import Session
 
 from .service import is_visible, mail_of
 from .store import Comment
+from .words import T
 
 WAIT = 5  # 公开后等几分钟再通知，站长点错了还来得及撤
 
@@ -29,12 +30,11 @@ class Notice:
     def sign(self, cid: str) -> str:
         return self.vault.tag("unsubscribe", cid)
 
-    def arrived(self, db: Session, c: Comment, did: str = "") -> None:
+    def arrived(self, db: Session, c: Comment, edited: bool = False) -> None:
         """访客发了新评论，或者改了一条。垃圾不提醒。"""
         if c.state != "spam":
-            waiting = "待审" if c.state == "pending" else "已公开"
-            said = f"{c.nick}（{waiting}）在 {self.site}{c.path} {did or '说'}：\n{_quote(c.text)}"
-            self.host.notify(db, self.host.who_can(db, "comments:manage"), "comments", "有人改了评论" if did else "网站有新评论", said, self.host.setting("comments_page"))
+            said = T("note.text", nick=c.nick, state=c.state, where=f"{self.site}{c.path}", edited="yes" if edited else "no", quote=_quote(c.text))
+            self.host.notify(db, self.host.who_can(db, "comments:manage"), "comments", T("note.edited") if edited else T("note.new"), said, self.host.setting("comments_page"))
 
     def settle(self, db: Session, c: Comment) -> None:
         """状态变了以后调：公开了就通知被回复的人，没来得及发又撤回去的就不发了。"""
@@ -50,9 +50,9 @@ class Notice:
         to = db.get(Comment, c.parent_id) if c.parent_id and not c.told else None
         address = self.address(db, to) if to and not self.same(to, c) and is_visible(db, to) else ""
         if address:
-            text = f"{to.nick}，你好：\n\n{c.nick} 回复了你的评论。\n\n你说：\n{_quote(to.text)}\n\n{c.nick} 说：\n{_quote(c.text)}\n\n原文：{self.site}{c.path}"
+            text = T("mail.text", to=to.nick, nick=c.nick, yours=_quote(to.text), theirs=_quote(c.text), link=f"{self.site}{c.path}")
             stop = f"{self.host.setting('comments_api')}/v1/unsubscribe/{to.id}/{self.sign(to.id)}"
-            mail.later(db, key, address, f"{c.nick} 回复了你的评论", text, minutes=WAIT, stop=stop)
+            mail.later(db, key, address, T("mail.title", nick=c.nick), text, minutes=WAIT, stop=stop)
             c.told = True
 
     def address(self, db: Session, to: Comment) -> str:
@@ -88,7 +88,7 @@ class Notice:
         row = db.get(Comment, cid)
         if row and row.visitor_id and (visitors := self.kit.service("visitor")):
             visitors.mute(db, row.visitor_id)
-            return "已退订，之后有人回复时不再发送邮件"
+            return T("stopped")
         if row and row.mail_tag:
             db.execute(update(Comment).where(Comment.mail_tag == row.mail_tag).values(mail="", mail_tag=""))
-        return "已退订，你填写的邮箱已删除"
+        return T("stopped.guest")

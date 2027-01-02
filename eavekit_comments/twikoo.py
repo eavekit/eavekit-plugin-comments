@@ -13,9 +13,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .ids import new_id
-from .service import clean_path
+from .service import clean_path, kept
 from .store import Comment
 from .text import clean_link, render
+from .words import T
 
 
 class _Words(HTMLParser):
@@ -61,7 +62,7 @@ class _Words(HTMLParser):
             self.links.append((clean_link(attrs.get("href") or ""), len(self.out), len(self.out[-1])))
         elif tag == "img":
             src = clean_link(attrs.get("src") or "")  # 表情留它的名字，别的图片留地址
-            self.add(attrs.get("alt") or "[表情]" if "emotion" in (attrs.get("class") or "") else f" {src} " if src else "")
+            self.add(attrs.get("alt") or "[表情]" if "emotion" in (attrs.get("class") or "") else f" {src} " if src else "")  # i18n: 命令行
 
     def handle_endtag(self, tag):
         if tag in ("script", "style"):
@@ -114,7 +115,7 @@ def load(raw: str) -> list[dict]:
     if isinstance(got, dict):
         got = got.get("data") or got.get("results") or [got]
     if not isinstance(got, list) or not all(isinstance(c, dict) and "_id" in c and "comment" in c for c in got):
-        raise ValueError("这不像 Twikoo 导出的评论文件")
+        raise ValueError("这不像 Twikoo 导出的评论文件")  # i18n: 命令行
     return got
 
 
@@ -134,12 +135,12 @@ class Report:
 
     def lines(self) -> list[str]:
         """给人看的清单，不带邮箱和 IP。"""
-        out = [f"共 {self.total} 条：新的 {self.new} 条，以前导过的 {self.known} 条",
-               f"公开 {self.states['public']} 条，垃圾 {self.states['spam']} 条，其中站长写的 {self.owners} 条"]
+        out = [f"共 {self.total} 条：新的 {self.new} 条，以前导过的 {self.known} 条",  # i18n: 命令行
+               f"公开 {self.states['public']} 条，垃圾 {self.states['spam']} 条，其中站长写的 {self.owners} 条"]  # i18n: 命令行
         if self.pinned:
-            out.append(f"有 {self.pinned} 条置顶的，照样置顶")
-        out += ["", "对应的文章："] + [f"  {n:>4}  {path}" for path, n in self.paths.most_common()]
-        return out + (["", f"要留意的 {len(self.problems)} 处："] + [f"  {p}" for p in self.problems] if self.problems else [])
+            out.append(f"有 {self.pinned} 条置顶的，照样置顶")  # i18n: 命令行
+        out += ["", "对应的文章："] + [f"  {n:>4}  {path}" for path, n in self.paths.most_common()]  # i18n: 命令行
+        return out + (["", f"要留意的 {len(self.problems)} 处："] + [f"  {p}" for p in self.problems] if self.problems else [])  # i18n: 命令行
 
 
 def _id(value) -> str:
@@ -168,7 +169,7 @@ def bring(db: Session, vault, rows: list[dict], *, moved: dict[str, str] | None 
     """放进数据库但不提交，由调用方决定留下还是丢掉，所以试导和正式导走的是同一段代码。"""
     moved = {clean_path(a): clean_path(b) for a, b in (moved or {}).items()}
     if None in moved or None in moved.values():
-        raise ValueError("地址替换规则格式错误，应为 /旧地址/=/新地址/")
+        raise ValueError("地址替换规则格式错误，应为 /旧地址/=/新地址/")  # i18n: 命令行
     report, done = Report(total=len(rows)), {c.legacy_id: c for c in db.scalars(select(Comment).where(Comment.legacy_id.is_not(None)))}
     report.known = len({_id(r["_id"]) for r in rows} & set(done))
     waiting = sorted((r for r in rows if _id(r["_id"]) not in done), key=lambda r: _time(r.get("created")) or 0)
@@ -177,28 +178,28 @@ def bring(db: Session, vault, rows: list[dict], *, moved: dict[str, str] | None 
         old = _id(r["_id"])
         name = f"{old[:8]}（{str(r.get('nick') or '')[:12]}）"
         if not old or old in done:
-            return report.problems.append(f"{name} 编号重复或没有编号，跳过")
+            return report.problems.append(f"{name} 编号重复或没有编号，跳过")  # i18n: 命令行
         path, at, text = _path(r.get("url"), moved), _time(r.get("created")), words(str(r.get("comment") or ""))
         if not path or not at or not text:
-            return report.problems.append(f"{name} {'地址认不出来' if not path else '没有时间' if not at else '内容是空的'}，跳过")
+            return report.problems.append(f"{name} {'地址认不出来' if not path else '没有时间' if not at else '内容是空的'}，跳过")  # i18n: 命令行
         # 楼主先导，这里找不到就是旧数据里没有
         root, parent = done.get(_id(r.get("rid"))), done.get(_id(r.get("pid")))
         if _id(r.get("rid")) and not root:
-            report.problems.append(f"{name} 找不到它回复的那一楼，单独放成一楼")
+            report.problems.append(f"{name} 找不到它回复的那一楼，单独放成一楼")  # i18n: 命令行
         if root and root.path != path:
-            report.problems.append(f"{name} 和楼主不在同一篇文章，单独放成一楼")
+            report.problems.append(f"{name} 和楼主不在同一篇文章，单独放成一楼")  # i18n: 命令行
             root = None
         mail, owner = str(r.get("mail") or "").strip().lower(), bool(r.get("master"))
         if owner and owner_mail and mail != owner_mail.strip().lower():
-            report.problems.append(f"{name} 标着站长，邮箱却不是你的，当成访客")
+            report.problems.append(f"{name} 标着站长，邮箱却不是你的，当成访客")  # i18n: 命令行
             owner = False
-        nick, state = str(r.get("nick") or "匿名").strip()[:40] or "匿名", "spam" if r.get("isSpam") else "public"
+        nick, state = str(r.get("nick") or "匿名").strip()[:40] or "匿名", "spam" if r.get("isSpam") else "public"  # i18n: 命令行
         mail = "" if owner or not re.fullmatch(r"[^@\s]{1,100}@[^@\s]{1,95}\.[^@\s]+", mail) else mail
         row = Comment(
             id=new_id(), legacy_id=old, path=path, root_id=root and (root.root_id or root.id), parent_id=root and (parent if parent and parent.path == path else root).id,
             nick=nick, mail=vault.seal("comments.mail", mail), mail_tag=vault.tag("mail", mail) if mail else "",
             avatar="owner" if owner else vault.tag("face", f"{nick}|{mail}")[:16], link="" if owner else clean_link(str(r.get("link") or "")),
-            text=text, html=render(text), state=state, owner=owner, reasons=["Twikoo 标的垃圾"] if state == "spam" else [],
+            text=text, html=render(text), state=state, owner=owner, **kept([T("why.twikoo")] if state == "spam" else []),
             created=at, updated=_time(r.get("updated")) or at, told=True, pinned=bool(r.get("top")) and not root and state == "public")
         db.add(row)
         db.flush()

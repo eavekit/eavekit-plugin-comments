@@ -31,6 +31,7 @@ class Comment(Base):
     was: Mapped[str] = mapped_column(String(10), default="")  # 删除前的状态，恢复时用
     owner: Mapped[bool] = mapped_column(default=False)
     reasons: Mapped[list] = mapped_column(JSON().with_variant(JSONB(), "postgresql"), default=list)
+    said: Mapped[str | None] = mapped_column(Text)  # reasons 的其他语言，见 service.kept
     ip_tag: Mapped[str] = mapped_column(String(32), default="")
     key_hash: Mapped[str] = mapped_column(String(64), default="")  # 访客删自己评论的凭据
     told: Mapped[bool] = mapped_column(default=False)  # 通知过被回复的人

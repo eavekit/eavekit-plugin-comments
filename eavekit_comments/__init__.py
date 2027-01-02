@@ -7,6 +7,7 @@ from . import service
 from .api import build
 from .notice import Notice
 from .store import Base, Comment
+from .words import T
 
 
 def visitor_index(db):
@@ -28,26 +29,26 @@ class Comments(Plugin):
     uses = ("mail", "visitor")
     metadata = Base.metadata
     sealed = (("comments", "mail", "comments.mail"),)
-    permissions = (Permission("comments:manage", "审核和回复评论", "评论"),)
+    permissions = (Permission("comments:manage", T("perm.manage"), T("plugin.title")),)
     settings = (
-        Setting("comments", "评论开关", "review", "off 关闭；review 全部审核后公开；trust 曾通过审核的访客免审核。其他值视为关闭"),
-        Setting("comments_login", "登录后才能评论", False, "启用访客登录时一并启用。启用后如果访客登录不可用，所有人都无法评论，不会自动改为免登录评论", careful=True),
-        Setting("comments_sites", "网站地址", "", "只接收来自这些网站的评论，多个用逗号分隔；第一个用于生成文章链接", careful=True),
-        Setting("comments_page", "审核页地址", "", "用于新评论通知"),
-        Setting("comments_api", "公开接口地址", "", "用于生成退订链接，例如 https://admin.example.com，末尾不带斜杠", careful=True),
-        Setting("comments_owner", "站长回复名称", "站长", "访客不能使用此昵称"),
-        Setting("comments_reserved", "保留昵称", "", "多个用逗号分隔"),
-        Setting("comments_page_size", "每页评论数", 20, "1 到 100", least=1, most=100),
-        Setting("comments_min_stay", "最短停留时间", 3, "打开页面后在此时间内提交的评论视为垃圾评论，0 到 600", unit="秒", least=0, most=600),
-        Setting("comments_per_visitor", "单个访客评论上限", 5, "在“限频周期”内，0 到 1000", least=0, most=1000),
-        Setting("comments_per_site", "全站评论上限", 30, "在“限频周期”内，0 到 10000", least=0, most=10_000),
-        Setting("comments_window", "限频周期", 600, "1 到 2592000（30 天）", unit="秒", least=1, most=2_592_000),
-        Setting("comments_trash_days", "已删除评论保留天数", 7, "0 到 3650", unit="天", least=0, most=3650),
-        Setting("comments_tag_days", "IP 指纹保留天数", 30, "0 到 3650", unit="天", least=0, most=3650),
+        Setting("comments", T("set.on"), "review", T("set.on.help")),
+        Setting("comments_login", T("set.login"), False, T("set.login.help"), careful=True),
+        Setting("comments_sites", T("set.sites"), "", T("set.sites.help"), careful=True),
+        Setting("comments_page", T("set.page"), "", T("set.page.help")),
+        Setting("comments_api", T("set.api"), "", T("set.api.help"), careful=True),
+        Setting("comments_owner", T("set.owner"), "站长", T("set.owner.help")),  # i18n: 存下来的值
+        Setting("comments_reserved", T("set.reserved"), "", T("set.reserved.help")),
+        Setting("comments_page_size", T("set.size"), 20, T("set.size.help"), least=1, most=100),
+        Setting("comments_min_stay", T("set.stay"), 3, T("set.stay.help"), unit=T("unit.seconds"), least=0, most=600),
+        Setting("comments_per_visitor", T("set.each"), 5, T("set.each.help"), least=0, most=1000),
+        Setting("comments_per_site", T("set.all"), 30, T("set.all.help"), least=0, most=10_000),
+        Setting("comments_window", T("set.window"), 600, T("set.window.help"), unit=T("unit.seconds"), least=1, most=2_592_000),
+        Setting("comments_trash_days", T("set.trash"), 7, T("set.long.help"), unit=T("unit.days"), least=0, most=3650),
+        Setting("comments_tag_days", T("set.tag"), 30, T("set.long.help"), unit=T("unit.days"), least=0, most=3650),
     )
     # 框架会给老表补列，索引要自己补
     migrations = (Migration("visitor_index", visitor_index),)
-    tasks = (Task("清理评论", "sweep", 1440), Task("处理已注销访客的评论", "catch_up", 10))
+    tasks = (Task("清理评论", "sweep", 1440, title=T("task.sweep")), Task("处理已注销访客的评论", "catch_up", 10, title=T("task.catch")))
     slots = {"menu.badge": "waiting", "monitor.checks": "troubles"}
     on = {"visitor.purged": "farewell"}
 
@@ -78,7 +79,7 @@ class Comments(Plugin):
     def troubles(self, db) -> dict[str, str]:
         host, it = self.kit.host, self.kit.service("visitor")
         shut = host.setting("comments") in ("review", "trust") and host.setting("comments_login") and not (it and it.on)
-        return {"comments login": "已设置登录后才能评论，但访客登录未启用，目前所有人都无法评论"} if shut else {}
+        return {"comments login": T("warn.login")} if shut else {}
 
     def sweep(self, db):
         host = self.kit.host
