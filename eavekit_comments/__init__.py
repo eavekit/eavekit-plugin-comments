@@ -3,7 +3,7 @@
 from eavekit import Migration, Permission, Plugin, Setting, Task
 from sqlalchemy import func, inspect, select
 
-from . import service
+from . import review, service
 from .api import build
 from .notice import Notice
 from .store import Base, Comment
@@ -20,7 +20,7 @@ class Comments(Plugin):
     name = "comments"
     title = "评论"
     protocol = "0.1"
-    version = "0.3.7"
+    version = "0.4.0"
     project = "eavekit/eavekit-plugin-comments"
     tags = ("网站", "访客")
     depends = ("eavekit/eavekit-plugin-safety >=0.1,<0.2",)
@@ -45,10 +45,26 @@ class Comments(Plugin):
         Setting("comments_window", T("set.window"), 600, T("set.window.help"), unit=T("unit.seconds"), least=1, most=2_592_000),
         Setting("comments_trash_days", T("set.trash"), 7, T("set.long.help"), unit=T("unit.days"), least=0, most=3650),
         Setting("comments_tag_days", T("set.tag"), 30, T("set.long.help"), unit=T("unit.days"), least=0, most=3650),
+        Setting("comments_words_on", T("set.words.on"), False, T("set.words.on.help")),
+        Setting("comments_words", T("set.words"), "", T("set.words.help"), many=True),
+        Setting("comments_words_to", T("set.words.to"), "hold", T("set.words.to.help"), choices=("hold", "spam"), labels={"hold": T("to.hold"), "spam": T("to.spam")}),
+        Setting("comments_ai", T("set.ai"), False, T("set.ai.help"), careful=True),
+        Setting("comments_ai_kind", T("set.ai.kind"), "openai", T("set.ai.kind.help"), choices=("openai", "anthropic"),
+                labels={"openai": T("kind.openai"), "anthropic": T("kind.anthropic")}),
+        Setting("comments_ai_url", T("set.ai.url"), "", T("set.ai.url.help"), careful=True),
+        Setting("comments_ai_model", T("set.ai.model"), "", T("set.ai.model.help")),
+        Setting("comments_ai_key", T("set.ai.key"), "", T("set.ai.key.help"), secret=True, careful=True),
+        Setting("comments_hook", T("set.hook"), False, T("set.hook.help"), careful=True),
+        Setting("comments_hook_url", T("set.hook.url"), "", T("set.hook.url.help"), careful=True),
+        Setting("comments_hook_key", T("set.hook.key"), "", T("set.hook.key.help"), secret=True, careful=True),
+        Setting("comments_review_publish", T("set.publish"), False, T("set.publish.help"), careful=True),
+        Setting("comments_review_timeout", T("set.timeout"), 20, T("set.timeout.help"), unit=T("unit.seconds"), least=5, most=60),
+        Setting("comments_review_daily", T("set.daily"), 200, T("set.daily.help"), least=0, most=10_000),
     )
     # 框架会给老表补列，索引要自己补
     migrations = (Migration("visitor_index", visitor_index),)
-    tasks = (Task("清理评论", "sweep", 1440, title=T("task.sweep")), Task("处理已注销访客的评论", "catch_up", 10, title=T("task.catch")))
+    tasks = (Task("清理评论", "sweep", 1440, title=T("task.sweep")), Task("处理已注销访客的评论", "catch_up", 10, title=T("task.catch")),
+             Task(review.TASK, "review", 1, title=T("task.review")))
     slots = {"menu.badge": "waiting", "monitor.checks": "troubles"}
     on = {"visitor.purged": "farewell"}
 
@@ -79,9 +95,13 @@ class Comments(Plugin):
     def troubles(self, db) -> dict[str, str]:
         host, it = self.kit.host, self.kit.service("visitor")
         shut = host.setting("comments") in ("review", "trust") and host.setting("comments_login") and not (it and it.on)
-        return {"comments login": T("warn.login")} if shut else {}
+        return {**({"comments login": T("warn.login")} if shut else {}), **review.troubles(db, host)}
+
+    def review(self, db) -> None:
+        review.run(self.kit, db)
 
     def sweep(self, db):
         host = self.kit.host
         service.sweep(db, host.setting("comments_trash_days"), host.setting("comments_tag_days"))
+        review.sweep(db)
         db.commit()

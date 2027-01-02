@@ -7,9 +7,9 @@ from sqlalchemy import and_, delete, exists, func, or_, select, update
 from sqlalchemy.orm import Session, aliased
 
 from .ids import digest, new_key, now_ms
-from .store import Comment
+from .store import Comment, Review
 from .text import clean_link, link_count, render
-from .words import T, again, told
+from .words import T
 
 GONE, EMPTY = "已注销", render("（已删除）")  # i18n: 存进库里的，显示时再换
 PINS = 3  # 一篇文章最多置顶几条
@@ -52,7 +52,7 @@ def nick_of(c: Comment) -> str:
 def reasons(c: Comment) -> list[str]:
     """判成垃圾的理由，带着各种语言。以前存的只有中文。"""
     said = json.loads(c.said or "{}")
-    return [again(x, said.get(x)) for x in c.reasons]
+    return [i18n.again(x, said.get(x)) for x in c.reasons]
 
 
 def why(c: Comment) -> list[str]:
@@ -61,7 +61,7 @@ def why(c: Comment) -> list[str]:
 
 def kept(reasons: list[str]) -> dict:
     """存进库里的两列：中文，和别的语言。"""
-    return {"reasons": [str(x) for x in reasons], "said": json.dumps({x: told(x) for x in reasons}, ensure_ascii=False) if reasons else None}
+    return {"reasons": [str(x) for x in reasons], "said": json.dumps({x: i18n.told(x) for x in reasons}, ensure_ascii=False) if reasons else None}
 
 
 def public(c: Comment, replies: list | None = None) -> dict:
@@ -162,20 +162,25 @@ def judge(db: Session, *, text: str, nick: str, trap: str, age: int | None, min_
     return why
 
 
+def approved():
+    """人工通过过的。审阅后自动公开、还没有人看过的不算。"""
+    return and_(Comment.state == "public", ~exists().where(Review.comment_id == Comment.id, Review.auto))
+
+
 def create(db: Session, vault, *, path: str, parent: Comment | None, nick: str, mail: str, link: str, text: str,
-           ip_tag: str, reasons: list[str], trust: bool) -> tuple[Comment, str]:
+           ip_tag: str, reasons: list[str], trust: bool, hold: bool = False) -> tuple[Comment, str]:
     mail, key = mail.strip().lower(), new_key()
     mail_tag = vault.tag("mail", mail) if mail else ""
-    known = trust and mail_tag and db.scalar(select(Comment.id).where(Comment.mail_tag == mail_tag, Comment.ip_tag == ip_tag, Comment.state == "public").limit(1))
+    known = trust and mail_tag and db.scalar(select(Comment.id).where(Comment.mail_tag == mail_tag, Comment.ip_tag == ip_tag, approved()).limit(1))
     return add(db, key, path=path, parent=parent, nick=nick, mail=vault.seal("comments.mail", mail), mail_tag=mail_tag, avatar=vault.tag("face", f"{nick}|{mail}")[:16],
-               link=clean_link(link), text=text, ip_tag=ip_tag, reasons=reasons, direct=bool(known)), key
+               link=clean_link(link), text=text, ip_tag=ip_tag, reasons=reasons, direct=bool(known) and not hold), key
 
 
-def create_as(db: Session, vault, who, *, path: str, parent: Comment | None, text: str, ip_tag: str, reasons: list[str], trust: bool) -> Comment:
+def create_as(db: Session, vault, who, *, path: str, parent: Comment | None, text: str, ip_tag: str, reasons: list[str], trust: bool, hold: bool = False) -> Comment:
     """登录了的访客写的，名字和网址跟着账号走。站长点过免审的直接公开；放宽时，账号里有通过的也直接公开。"""
-    known = who.trusted or trust and db.scalar(select(Comment.id).where(Comment.visitor_id == who.id, Comment.state == "public").limit(1))
+    known = who.trusted or trust and db.scalar(select(Comment.id).where(Comment.visitor_id == who.id, approved()).limit(1))
     return add(db, "", path=path, parent=parent, nick=who.name, avatar=vault.tag("face", who.id)[:16], link=clean_link(who.link),
-               text=text, ip_tag=ip_tag, reasons=reasons, direct=bool(known), visitor_id=who.id)
+               text=text, ip_tag=ip_tag, reasons=reasons, direct=bool(known) and not hold, visitor_id=who.id)
 
 
 def add(db: Session, key: str, *, path: str, parent: Comment | None, text: str, reasons: list[str], direct: bool, **more) -> Comment:
@@ -204,7 +209,9 @@ def farewell(db: Session, pid: str, how: str) -> None:
     child = aliased(Comment)
     lonely = select(Comment.id).where(Comment.visitor_id == pid, ~exists().where(or_(child.parent_id == Comment.id, child.root_id == Comment.id)))
     while ids := list(db.scalars(lonely.limit(500))):  # 自己回自己的，从最里面一层层往外删
+        db.execute(delete(Review).where(Review.comment_id.in_(ids)), execution_options=quick)
         db.execute(delete(Comment).where(Comment.id.in_(ids)), execution_options=quick)
+    db.execute(delete(Review).where(Review.comment_id.in_(select(Comment.id).where(Comment.visitor_id == pid))), execution_options=quick)
     empty = dict(text="", html=EMPTY, reasons=[], said=None, edited=False)
     db.execute(update(Comment).where(Comment.visitor_id == pid).values(**blank, **empty), execution_options=quick)
 

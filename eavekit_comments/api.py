@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_vali
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from . import service
+from . import review, service
 from .ids import digest
 from .notice import Notice
 from .store import Comment
@@ -186,7 +186,9 @@ def build(kit) -> APIRouter:
         if age is not None and age > 86_400:
             raise HTTPException(409, i18n.local(T("old.page")))
         why = service.judge(db, text=body.text, nick=nick, trap=body.website, age=age, min_stay=get("min_stay"), ip_tag=tag)
-        said = dict(path=path, parent=parent, text=body.text, ip_tag=tag, reasons=why, trust=host.setting("comments") == "trust")
+        hits = review.find(host, body.text, nick, who.link if who else body.link)
+        bad = [*why, review.found(hits)] if hits and get("words_to") == "spam" else why
+        said = dict(path=path, parent=parent, text=body.text, ip_tag=tag, reasons=bad, trust=host.setting("comments") == "trust", hold=bool(hits))
         if who:
             held(it, db, who)
             row, key = service.create_as(db, vault, who, **said), ""
@@ -195,9 +197,13 @@ def build(kit) -> APIRouter:
         if why:
             safety.strike(db, tag, T("spam"))
         host.audit(db, None, "comment.new", row.id, row.state)
-        notice.arrived(db, row)
+        wait = review.begin(db, host, row, hits)
+        if not wait:  # 要排队审阅的，有了结论再通知，判成垃圾的就不打扰了
+            notice.arrived(db, row)
         notice.settle(db, row)
         db.commit()
+        if wait:
+            kit.wake(review.TASK)
         # 判成垃圾也只说“待审”，不告诉对方是哪条规则拦的
         return {"id": row.id, "state": "public" if row.state == "public" else "pending", "key": key, "item": item(db, row, it, who)}
 
@@ -223,12 +229,19 @@ def build(kit) -> APIRouter:
         slow(db, tag)
         spam, stay = row.state == "spam", get("min_stay")
         why = service.judge(db, text=body.text, nick=row.nick, trap="", age=stay, min_stay=stay, ip_tag=tag, but=row.id)
+        hits = review.find(host, body.text, row.nick, row.link)
+        if hits and get("words_to") == "spam":
+            why = [*why, review.found(hits)]
         held(it, db, who)
         service.redo(row, body.text, why or (service.reasons(row) if spam else []))  # 判成垃圾的，改一改也不会自己出来
         notice.settle(db, row)
         host.audit(db, None, "comment.edited", row.id, row.state)
-        notice.arrived(db, row, edited=True)
+        wait = review.begin(db, host, row, hits)
+        if not wait:
+            notice.arrived(db, row, edited=True)
         db.commit()
+        if wait:
+            kit.wake(review.TASK)
         return {"id": row.id, "state": "pending", "item": item(db, row, it, who)}
 
     @api.post("/v1/comments/{cid}/delete", dependencies=[public("访客撤回自己的评论，凭登录状态，或发表时拿到的凭据"), Depends(from_site)])
@@ -243,6 +256,7 @@ def build(kit) -> APIRouter:
         service.move(row, "deleted")
         notice.settle(db, row)
         row.mail = row.mail_tag = ""
+        review.by_hand(db, row)
         host.audit(db, None, "comment.withdraw", cid)
         db.commit()
         return {"ok": True}
@@ -276,7 +290,8 @@ def build(kit) -> APIRouter:
         for r in db.scalars(select(Comment).where(Comment.root_id.in_(replies), Comment.state == "public").order_by(Comment.created, Comment.id)):
             replies[r.root_id].append(card(r))
         parents = {p.id: {"nick": service.nick_of(p), "text": p.text} for p in db.scalars(select(Comment).where(Comment.id.in_([c.parent_id for c in rows if c.parent_id])))}
-        out = [{**card(c), "replies": replies.get(c.id, []), "to": parents.get(c.parent_id)} for c in rows]
+        reviews = review.cards(db, rows)
+        out = [{**card(c), "replies": replies.get(c.id, []), "to": parents.get(c.parent_id), "review": reviews.get(c.id)} for c in rows]
         if it := kit.service("visitor"):  # 登录了写的，带上账号的资料：邮箱验证过还是 GitHub，有没有免审、停用
             every = [x for c in out for x in (c, *c["replies"])]
             people = it.cards(db, [x["visitor"] for x in every if x["visitor"]])
@@ -316,6 +331,7 @@ def build(kit) -> APIRouter:
         if state == "restore":
             state = row.was if old == "deleted" and row.was else old
         service.move(row, state)
+        review.by_hand(db, row)
         notice.settle(db, row)
         host.audit(db, me, "comment.state", row.id, f"{old} {state}")
         return old
@@ -354,6 +370,7 @@ def build(kit) -> APIRouter:
         if row.state != "public":
             service.move(row, "public")
             notice.settle(db, row)
+        review.by_hand(db, row)
         made = service.answer(db, row, body.text, get("owner"))
         notice.settle(db, made)
         host.audit(db, me, "comment.reply", made.id, cid)

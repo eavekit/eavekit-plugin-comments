@@ -16,6 +16,7 @@
 
 - 默认所有评论审核后公开。放宽后，邮箱和 IP 地址都相同并且曾通过审核的访客直接公开。
 - 自动识别垃圾评论：打开页面后过快提交、链接过多、内容重复、填写了隐藏的输入框。识别为垃圾评论时，仍只向访客显示“待审核”。
+- 可启用关键词、AI 和外部服务审阅，默认都关闭，人工审核始终保留。审阅结论和理由显示在审核页，人工可以更改；审阅失败或无法判断时转人工审核。
 - 审核时可搜索昵称、正文、文章和邮箱，支持批量操作。
 - 安装并启用[访客登录](https://github.com/eavekit/eavekit-plugin-visitor)后，需要登录才能评论。昵称与账号一致，访客可以编辑和删除自己的评论，编辑后重新审核；可将信任的访客设为免审核。
 - 每篇文章最多置顶 3 条，站长可以编辑自己的回复，不能编辑访客的评论。
@@ -27,7 +28,7 @@
 
 ## 安装和开关
 
-需要协议 0.1、框架 0.1.32，支持 SQLite、PostgreSQL、MySQL 和 MariaDB，创建插件时无需参数。
+需要协议 0.1、框架 0.1.33，支持 SQLite、PostgreSQL、MySQL 和 MariaDB，创建插件时无需参数。
 
 ```bash
 pip install vendor/*.whl
@@ -55,6 +56,56 @@ import comments from 'eavekit-comments-web/page.js'
 暂停评论：将 `comments` 改为 `off`，无需重启。改为 `trust` 会放宽审核，建议站点在修改前重新验证身份。
 
 停用：先关闭网站上的评论框，否则会显示无法连接；再从清单中移除插件，然后重启。
+
+### 启用审阅
+
+在设置页填写，无需重启。三种方式相互独立，可单独启用：
+
+1. 关键词：填写 `comments_words`，启用 `comments_words_on`。检查正文、昵称和网址，用 `comments_words_to` 选择命中后转人工审核还是标为垃圾评论。
+2. AI：选择 `comments_ai_kind`，填写 `comments_ai_url`、`comments_ai_model` 和 `comments_ai_key`，再启用 `comments_ai`。地址可填到接口的开头，例如 `https://api.openai.com/v1`、`https://api.anthropic.com`，也可填完整的接口地址。
+3. 外部服务：填写 `comments_hook_url` 和 `comments_hook_key`，再启用 `comments_hook`。接口格式见下面的“审阅接口”。
+
+启用后发表一条测试评论，在审核页查看结论。AI 审阅按两种接口的公开文档编写，尚未连接真实的 AI 服务测试。启用 AI 或外部服务前，请先更新网站的隐私政策。
+
+- 依次检查关键词、AI、外部服务，前一种未通过时不再进行下一种。
+- 审阅在评论提交后进行，不影响提交速度。等待期间评论保持待审核，访客看不到审阅方式和理由。
+- 审阅通过的评论默认仍需人工审核。启用 `comments_review_publish` 后，已启用的 AI 和外部服务都通过时直接公开。未命中关键词不算通过。
+- 自动公开的评论在人工通过之前，不会让该访客在 `trust` 下免审核。
+- 超时、出错、超出每日上限、无法识别返回内容时，评论转人工审核。最近三次审阅都失败时，在 `monitor.checks` 中提醒。
+- AI 的结论可能有误，也可能受评论内容影响。启用直接公开后，请定期查看已公开的评论。
+- 标为垃圾的评论不会自动删除，可在审核页恢复。
+- 访客编辑评论后重新审阅。直接公开的免审核访客只检查关键词，不发送给 AI 和外部服务。
+
+发送的内容：
+
+| 方式 | 发给谁 | 发送的内容 |
+|---|---|---|
+| 关键词 | 不发送 | 在服务器上检查 |
+| AI | `comments_ai_url` 填写的服务 | 评论正文、固定的审阅要求、模型名称；密钥放在请求头中 |
+| 外部服务 | `comments_hook_url` 填写的服务 | 评论正文、随机编号；时间和签名放在请求头中 |
+
+不发送昵称、邮箱、网址、IP、账号、文章地址和评论编号。正文中由访客自己写下的个人信息会一并发送。服务商如何保存和使用收到的内容，以服务商的政策为准。
+
+### 审阅接口
+
+自行实现外部服务时，接收 `POST` 请求，正文为 JSON：
+
+```json
+{"id": "随机编号，每次不同", "text": "评论正文"}
+```
+
+请求头 `X-Eavekit-Timestamp` 为秒级时间戳，`X-Eavekit-Signature` 为 `sha256=` 加签名。签名是以 `comments_hook_key` 为密钥，对“时间戳、英文句点、原始正文”依次拼接后计算的 HMAC-SHA256，十六进制小写：
+
+```python
+good = "sha256=" + hmac.new(key, stamp.encode() + b"." + body, hashlib.sha256).hexdigest()
+ok = hmac.compare_digest(good, signature) and abs(time.time() - int(stamp)) < 300
+```
+
+返回状态码 200 和 JSON，`verdict` 为 `pass`（通过）、`hold`（转人工）或 `spam`（垃圾），`reason` 可省略，最多显示 200 个字：
+
+```json
+{"verdict": "hold", "reason": "包含联系方式"}
+```
 
 ### 从 Twikoo 导入
 
@@ -85,8 +136,9 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 
 - 可选：能力 `mail`，由邮件插件提供，没有时不发送回复通知。
 - 可选：能力 `visitor`，由访客登录插件 0.1.1 提供。未安装或未启用时无需登录即可评论，但启用了 `comments_login` 时所有人都无法评论。启用访客登录时，站点需要允许 `/v1/comments` 接收带 Cookie 的跨域请求，来源只填写网站地址。
+- 会连接的外部服务：启用 AI 或外部服务审阅后，连接设置中填写的地址。只支持 HTTPS 和公网地址，不支持跳转和代理服务器。无法连接时评论照常提交，转人工审核。
 - 监听事件 `visitor.purged`：访客注销时，按其选择保留评论、移除昵称或全部删除。有其他人回复的评论保留占位，不影响他人的回复。
-- 提供给其他插件：在 `menu.badge` 中提供待审核的数量；启用了 `comments_login` 但访客登录不可用时，在 `monitor.checks` 中报告。
+- 提供给其他插件：在 `menu.badge` 中提供待审核的数量；启用了 `comments_login` 但访客登录不可用时，在 `monitor.checks` 中报告，最近三次审阅都失败时也会报告。
 
 ## 设置
 
@@ -106,6 +158,20 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 | `comments_window` | 限频周期 | 600 | 单位为秒，1 到 2592000，最长 30 天 |
 | `comments_trash_days` | 已删除评论保留天数 | 7 | 0 到 3650 |
 | `comments_tag_days` | IP 指纹保留天数 | 30 | 0 到 3650 |
+| `comments_words_on` | 关键词审阅 | 关 | 在服务器上检查新评论的正文、昵称和网址 |
+| `comments_words` | 关键词 | 空 | 多个用逗号分隔。不区分大小写和全角半角；英文按整个单词匹配，其他文字忽略中间的空格 |
+| `comments_words_to` | 命中关键词后 | `hold` | `hold` 转人工审核；`spam` 标为垃圾评论 |
+| `comments_ai` | AI 审阅 | 关 | 启用后将评论正文发送给 AI 服务 |
+| `comments_ai_kind` | AI 接口格式 | `openai` | `openai` 为 OpenAI 兼容的 Chat Completions；`anthropic` 为 Anthropic 的 Messages |
+| `comments_ai_url` | AI 服务地址 | 空 | 只支持 HTTPS 的公网地址 |
+| `comments_ai_model` | AI 模型 | 空 | 服务商文档中的模型名称 |
+| `comments_ai_key` | AI 密钥 | 空 | 加密保存，不显示 |
+| `comments_hook` | 外部服务审阅 | 关 | 启用后将评论正文发送给审阅接口 |
+| `comments_hook_url` | 审阅接口地址 | 空 | 只支持 HTTPS 的公网地址 |
+| `comments_hook_key` | 审阅接口签名密钥 | 空 | 与对方保持一致。加密保存，不显示 |
+| `comments_review_publish` | 审阅通过后直接公开 | 关 | 关闭时，审阅通过的评论仍需人工审核 |
+| `comments_review_timeout` | 审阅等待时间 | 20 | 单位为秒，每个服务最长等待时间，5 到 60 |
+| `comments_review_daily` | 每日审阅上限 | 200 | 24 小时内调用 AI 和外部服务的总次数，0 到 10000 |
 
 ## 权限
 
@@ -124,7 +190,7 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 | `POST /v1/comments/{cid}/delete` | 评论的作者，凭登录状态或发表时返回的 `key` | 撤回自己的评论 |
 | `GET /v1/unsubscribe/{cid}/{sign}` | 公开，通过邮件中的链接访问 | 退订页面，只有一个按钮 |
 | `POST /v1/unsubscribe/{cid}/{sign}` | 公开，凭邮件中的签名 | 退订。未登录时发表的评论同时删除邮箱，登录后发表的评论停用账号的通知 |
-| `GET /admin/comments` | `comments:manage` | 按状态列出评论，返回各状态的数量。`q` 为搜索内容。登录后发表的评论增加 `who`，为账号资料 |
+| `GET /admin/comments` | `comments:manage` | 按状态列出评论，返回各状态的数量和每条评论的审阅结论 `review`。`q` 为搜索内容。登录后发表的评论增加 `who`，为账号资料 |
 | `POST /admin/comments/state` | `comments:manage` | 批量修改状态，每次最多 100 条，返回每条原来的状态 |
 | `POST /admin/comments/{cid}/state` | `comments:manage` | 修改状态：公开、隐藏、垃圾、删除、恢复 |
 | `POST /admin/comments/{cid}/reply` | `comments:manage` | 以站长身份回复，待审核的评论同时公开 |
@@ -137,16 +203,17 @@ commands.add(parser.add_subparsers(), kit_of=lambda args: kit)
 | 表 | 存什么 | 有没有个人信息 |
 |---|---|---|
 | `comments` | 评论 | 有，昵称、网址、正文和访客账号的编号；邮箱加密，IP 只保存指纹，到期清除 |
+| `comments_reviews` | 每条评论的审阅结论和理由、调用次数 | 可能有，理由由 AI 或外部服务填写。评论彻底删除后一并删除 |
 
 ## 停用和移除
 
 停用后评论保留在数据表中，重新安装后恢复。停用期间不清理到期的 IP 指纹和已删除的评论，重新安装后第一次清理时补上。
 
-不再使用时，先备份，再删除 `comments` 表。操作日志中没有正文和邮箱。
+不再使用时，先备份，再删除 `comments` 和 `comments_reviews` 表。操作日志中没有正文和邮箱。
 
 ## 升级记录
 
-### 0.3.7
+### 0.4.0
 
 各版本的更新内容、升级方法和能否回退，见 [CHANGELOG.md](CHANGELOG.md)。
 

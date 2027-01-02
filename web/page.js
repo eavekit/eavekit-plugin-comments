@@ -20,6 +20,14 @@ export const createPage = host => {
     h('div', { class: 'who' }, [h('b', x.nick), h('small', [ago(x.time), from(x), x.edited && t('edited'), x.pinned && t('pinned')].filter(Boolean).join(t('sep')))]),
     h('div', { class: 'words', innerHTML: x.html }) // 后端转义过，只含粗体、代码、链接、引用
   ]
+  // 审阅的结论。没审成的只在还要人看时显示；已经在垃圾里的，理由那一行说过了
+  const review = x => {
+    const r = x.review
+    if (!r || ((r.state === 'wait' || r.failed) && x.state !== 'pending') || (r.verdict === 'spam' && x.state === 'spam')) return null
+    if (r.state === 'wait') return h('small', t('review.wait'))
+    const by = t(`by.${r.by}`), verdict = t(`verdict.${r.auto ? 'auto' : r.verdict}`)
+    return h('small', { class: r.failed ? '' : { pass: 'good', spam: 'bad' }[r.verdict] }, r.failed ? t('review.failed', { by, why: r.why }) : t(r.why ? 'review.why' : 'review.said', { by, verdict, why: r.why }))
+  }
   const answer = (k, x) => h('div', { class: 'answer' }, [
     h('textarea', { rows: 3, maxlength: 2000, 'aria-label': t('reply.to', { nick: x.nick }), placeholder: t('reply.to', { nick: x.nick }), value: c.drafts[x.id] ?? '', onInput: e => { c.drafts[x.id] = e.target.value }, onVnodeMounted: v => v.el.focus() }),
     h('div', { class: 'acts' }, [k.main(x.state === 'pending' ? t('reply.both') : t('reply'), async () => { const got = await store.reply(x.id); if (got) k.say(t('replied', { nick: x.nick }), async () => { await got.undo(); await store.load() }) }, { disabled: !c.drafts[x.id]?.trim() }), k.button(t('cancel'), () => { c.replying = null })])
@@ -46,6 +54,7 @@ export const createPage = host => {
     x.to && h('div', { class: 'to' }, t('quote', { nick: x.to.nick, text: x.to.text.slice(0, 80) })),
     said(x),
     x.state === 'spam' && h('small', { class: 'bad' }, x.reasons.join(t('sep')) || t('by.hand')),
+    review(x),
     x.replies.map(r => h('div', { class: 'sub', key: r.id }, [said(r), h('div', { class: 'acts' }, k.act(t('delete'), move(k, r, 'deleted')))])),
     c.replying === x.id ? answer(k, x) : h('div', { class: 'acts' }, acts(k, x))
   ])
